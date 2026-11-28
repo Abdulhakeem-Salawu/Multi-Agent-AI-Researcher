@@ -11,7 +11,7 @@ from typing import Any
 
 from research_core.llm import ChatModel, OpenAICompatibleChatModel
 from research_observability.instrumentation import InstrumentedChatModel
-from research_observability.tracing import observation
+from research_observability.tracing import observation, score_current_trace_metrics
 
 from .adapters import load_browsecomp_plus_jsonl, load_deepresearch_bench_ii_jsonl, load_frames_tsv
 from .corpus import BrowseCompPlusCorpusSearchProvider
@@ -515,6 +515,19 @@ def run_experiment(
                             "revision": model_revision,
                         }
 
+                    score_count = score_current_trace_metrics(
+                        row.get("metrics", {}),
+                        prefix=f"benchmark.{dataset_id}",
+                        comment=f"External benchmark metric; judge type: {resolved_judge_type}.",
+                        metadata={
+                            "benchmark.dataset_id": dataset_id,
+                            "benchmark.task_id": record.task_id,
+                            "benchmark.agent_model": dependencies.llm_model or "unknown",
+                            "benchmark.judge_model": _chat_model_name(judge) if judge is not None else "none",
+                            "benchmark.judge_type": resolved_judge_type if judge is not None else "none",
+                        },
+                    )
+
                     if hasattr(task_span, "update"):
                         task_span.update(
                             output={
@@ -524,6 +537,7 @@ def run_experiment(
                                 "research_rounds": report.get("research_rounds", 0),
                                 "judge_type": resolved_judge_type if judge is not None else None,
                                 "metrics": row.get("metrics", {}),
+                                "langfuse_score_count": score_count,
                             }
                         )
                 row["status"] = "completed"
