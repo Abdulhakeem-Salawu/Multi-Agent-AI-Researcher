@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -238,6 +239,66 @@ def instrument_node(name: str, function: F) -> F:
 
     return wrapped  # type: ignore[return-value]
 
+
+
+def score_current_trace_metrics(
+    metrics: dict[str, Any],
+    *,
+    prefix: str,
+    comment: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> int:
+    """Submit numeric and boolean metric leaves as scores on the active Langfuse trace.
+
+    Metrics remain available in the task observation output even when Langfuse is
+    not configured. Score-ingestion errors are logged and never fail benchmark work.
+    """
+    if not isinstance(metrics, dict) or not prefix.strip():
+        return 0
+
+    langfuse = get_langfuse_client()
+    scorer = getattr(langfuse, "score_current_trace", None) if langfuse is not None else None
+    if not callable(scorer):
+        return 0
+
+    flattened: list[tuple[str, float, str]] = []
+
+    def collect(value: Any, path: tuple[str, ...]) -> None:
+        if isinstance(value, dict):
+            for key, nested in sorted(value.items(), key=lambda item: str(item[0])):
+                collect(nested, (*path, str(key)))
+            return
+        if not path:
+            return
+        if isinstance(value, bool):
+            flattened.append((".".join(path), 1.0 if value else 0.0, "BOOLEAN"))
+            return
+        if isinstance(value, (int, float)):
+            numeric = float(value)
+            if math.isfinite(numeric):
+                flattened.append((".".join(path), numeric, "NUMERIC"))
+
+    collect(metrics, ())
+    submitted = 0
+    for metric_path, value, data_type in flattened:
+        score_name = f"{prefix}.{metric_path}"
+        try:
+            scorer(
+                name=score_name,
+                value=value,
+                data_type=data_type,
+                comment=comment,
+                metadata=dict(metadata or {}),
+            )
+        except Exception as exc:  # noqa: BLE001 - scoring telemetry must not fail evaluation.
+            logger.warning(
+                "Could not submit Langfuse trace score %s (%s).",
+                score_name,
+                type(exc).__name__,
+            )
+        else:
+            submitted += 1
+    return submitted
 
 
 def flush_telemetry(timeout_millis: int = 5000) -> None:
