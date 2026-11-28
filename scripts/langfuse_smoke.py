@@ -8,8 +8,8 @@ import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 from unittest.mock import patch
+from urllib.request import Request, urlopen
 
 from research_core.schemas import SearchHit
 from research_observability.instrumentation import InstrumentedChatModel, InstrumentedSearchProvider
@@ -106,7 +106,7 @@ def _wait_for_trace_scores(
             for name, row in matching.items():
                 subject = row.get("subject")
                 if not isinstance(subject, dict):
-                    raise RuntimeError(f"Langfuse score {name} has no subject details.")
+                    raise TypeError(f"Langfuse score {name} has no subject details.")
                 if subject.get("kind") != "trace" or str(subject.get("id")) != trace_id:
                     raise RuntimeError(f"Langfuse score {name} is not attached to the expected trace.")
                 if row.get("dataType") != "BOOLEAN" or row.get("value") is not True:
