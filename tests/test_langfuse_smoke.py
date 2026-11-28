@@ -4,6 +4,7 @@ from contextlib import contextmanager
 
 import pytest
 
+from scripts import langfuse_smoke
 from scripts.langfuse_smoke import (
     SMOKE_QUESTION,
     SMOKE_SEARCH_QUERY,
@@ -28,6 +29,10 @@ class FakeLangfuseClient:
         self.flushed = False
         self.observations = []
         self.scores = []
+        self.trace_id = "a" * 32
+
+    def get_current_trace_id(self):
+        return self.trace_id
 
     def score_current_trace(self, **kwargs):
         self.scores.append(kwargs)
@@ -58,13 +63,28 @@ def _by_name(client, name):
     )
 
 
+def _stub_score_visibility(monkeypatch):
+    calls = []
+
+    def verify(base_url, public_key, secret_key, trace_id):
+        calls.append((base_url, public_key, secret_key, trace_id))
+        return []
+
+    monkeypatch.setattr(langfuse_smoke, "_wait_for_trace_scores", verify)
+    return calls
+
+
 def test_langfuse_smoke_captures_synthetic_llm_search_and_node_content_by_default(monkeypatch):
     set_required_credentials(monkeypatch)
     monkeypatch.delenv("LANGFUSE_TRACE_CONTENT", raising=False)
     client = FakeLangfuseClient()
+    score_visibility_calls = _stub_score_visibility(monkeypatch)
 
     run_smoke_test(client)
 
+    assert score_visibility_calls == [
+        ("https://cloud.langfuse.com", "pk-test", "sk-test", client.trace_id)
+    ]
     assert client.auth_checked is True
     assert client.flushed is True
 
@@ -103,9 +123,13 @@ def test_langfuse_smoke_respects_explicit_content_capture_opt_out(monkeypatch):
     set_required_credentials(monkeypatch)
     monkeypatch.setenv("LANGFUSE_TRACE_CONTENT", "false")
     client = FakeLangfuseClient()
+    score_visibility_calls = _stub_score_visibility(monkeypatch)
 
     run_smoke_test(client)
 
+    assert score_visibility_calls == [
+        ("https://cloud.langfuse.com", "pk-test", "sk-test", client.trace_id)
+    ]
     llm = _by_name(client, "llm.completion")
     assert "input" not in llm["kwargs"]
     assert not llm["span"].updates
@@ -149,3 +173,59 @@ def test_langfuse_base_url_accepts_yaml_style_assignment_value(monkeypatch):
     monkeypatch.setenv("LANGFUSE_BASE_URL", "LANGFUSE_BASE_URL: https://cloud.langfuse.com")
 
     assert normalize_langfuse_base_url() == "https://cloud.langfuse.com"
+
+
+def test_wait_for_trace_scores_polls_until_both_expected_scores_are_visible(monkeypatch):
+    trace_id = "b" * 32
+    visible_rows = [
+        {
+            "name": name,
+            "value": True,
+            "dataType": "BOOLEAN",
+            "subject": {"kind": "trace", "id": trace_id},
+        }
+        for name in langfuse_smoke.EXPECTED_SMOKE_SCORES
+    ]
+    responses = iter([[], visible_rows])
+    attempts = []
+
+    def fetch_scores(base_url, public_key, secret_key, requested_trace_id):
+        attempts.append((base_url, public_key, secret_key, requested_trace_id))
+        return next(responses)
+
+    monkeypatch.setattr(langfuse_smoke, "_fetch_trace_scores", fetch_scores)
+    monkeypatch.setattr(langfuse_smoke.time, "sleep", lambda _: None)
+
+    result = langfuse_smoke._wait_for_trace_scores(
+        "https://cloud.langfuse.com",
+        "pk",
+        "sk",
+        trace_id,
+    )
+
+    assert len(attempts) == 2
+    assert all(item[3] == trace_id for item in attempts)
+    assert {row["name"] for row in result} == langfuse_smoke.EXPECTED_SMOKE_SCORES
+
+
+def test_wait_for_trace_scores_rejects_score_attached_to_different_trace(monkeypatch):
+    trace_id = "c" * 32
+    rows = [
+        {
+            "name": name,
+            "value": True,
+            "dataType": "BOOLEAN",
+            "subject": {"kind": "trace", "id": "d" * 32},
+        }
+        for name in langfuse_smoke.EXPECTED_SMOKE_SCORES
+    ]
+    monkeypatch.setattr(langfuse_smoke, "_fetch_trace_scores", lambda *_: rows)
+
+    with pytest.raises(RuntimeError, match="not attached to the expected trace"):
+        langfuse_smoke._wait_for_trace_scores(
+            "https://cloud.langfuse.com",
+            "pk",
+            "sk",
+            trace_id,
+        )
+
