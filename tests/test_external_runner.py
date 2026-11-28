@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
+from types import SimpleNamespace
 
 import pytest
 
+from evaluation.external import runner
 from evaluation.external.models import ExternalBenchmarkItem
 from evaluation.external.runner import (
     _browsecomp_answer_judge,
@@ -11,6 +15,13 @@ from evaluation.external.runner import (
     _frames_answer_extract,
     _prepare_resume_manifest,
 )
+from research_core.schemas import SearchHit
+from research_observability import tracing
+from research_observability.instrumentation import (
+    InstrumentedChatModel,
+    InstrumentedSearchProvider,
+)
+from research_observability.tracing import instrument_node
 
 
 class FakeJudge:
@@ -175,3 +186,181 @@ def test_resume_manifest_rejects_changed_inputs_or_task_selection():
 
     with pytest.raises(ValueError, match="outside the selected run"):
         _prepare_resume_manifest(previous, _resume_manifest(), {"f-3"})
+
+
+
+def test_external_benchmark_task_is_a_parent_trace_for_graph_and_evaluator(
+    monkeypatch,
+    tmp_path,
+):
+    current_observation: ContextVar[str | None] = ContextVar(
+        "test_langfuse_current_observation",
+        default=None,
+    )
+
+    class RecordingSpan:
+        def __init__(self):
+            self.updates = []
+
+        def update(self, **kwargs):
+            self.updates.append(kwargs)
+
+    class RecordingLangfuse:
+        def __init__(self):
+            self.observations = []
+            self.flushed = False
+
+        @contextmanager
+        def start_as_current_observation(self, **kwargs):
+            name = kwargs["name"]
+            record = {
+                "name": name,
+                "parent": current_observation.get(),
+                "kwargs": kwargs,
+                "span": RecordingSpan(),
+            }
+            self.observations.append(record)
+            token = current_observation.set(name)
+            try:
+                yield record["span"]
+            finally:
+                current_observation.reset(token)
+
+        def flush(self):
+            self.flushed = True
+
+    client = RecordingLangfuse()
+    monkeypatch.setattr(tracing, "get_langfuse_client", lambda: client)
+    monkeypatch.setenv("LANGFUSE_TRACE_CONTENT", "true")
+    monkeypatch.setattr(tracing, "flush_telemetry", lambda: None)
+
+    item = ExternalBenchmarkItem(
+        dataset_id="frames",
+        track="multi_hop_qa",
+        task_id="frames-trace-001",
+        question="What is the synthetic answer to this trace test?",
+        reference_answer="42",
+        annotation_type="gold_answer_and_relevant_articles",
+        annotations={"relevant_article_urls": ["https://example.org/source"]},
+    )
+    monkeypatch.setattr(runner, "load_frames_tsv", lambda _: [item])
+
+    class CompletionModel:
+        def __init__(self, model):
+            self.model = model
+
+        def complete(self, system_prompt, user_prompt, temperature=0.1):
+            if "Extract the report's direct final answer" in system_prompt:
+                return json.dumps({
+                    "predicted_answer": "42",
+                    "reason": "Synthetic test evaluator output.",
+                })
+            return "Synthetic agent completion."
+
+    agent_model = CompletionModel("synthetic-agent")
+    evaluator_model = CompletionModel("synthetic-evaluator")
+
+    class SearchProvider:
+        def search(self, query, max_results=8):
+            return [
+                SearchHit(
+                    title="Synthetic source",
+                    url="https://example.org/source",
+                    content="Synthetic evidence snippet.",
+                    raw_content="Synthetic full evidence passage for trace nesting.",
+                    score=0.99,
+                )
+            ]
+
+    class FakeGraph:
+        def invoke(self, state):
+            def researcher(node_state):
+                completion = InstrumentedChatModel(
+                    agent_model,
+                    model_name="synthetic-agent",
+                ).complete(
+                    "Synthetic researcher system prompt.",
+                    node_state["question"],
+                )
+                hits = InstrumentedSearchProvider(
+                    SearchProvider(),
+                    provider_name="synthetic",
+                ).search("synthetic source query", max_results=2)
+                return {"completion": completion, "source_count": len(hits)}
+
+            instrument_node("researcher", researcher)(state)
+            return {
+                "report": {
+                    "answer": "The synthetic answer is 42.",
+                    "sources": [{"url": "https://example.org/source"}],
+                    "claim_verifications": [],
+                    "research_rounds": 0,
+                }
+            }
+
+    dependencies = SimpleNamespace(
+        llm=agent_model,
+        llm_model="synthetic-agent",
+        max_queries=1,
+        max_results_per_query=2,
+        max_evidence_sources=2,
+        max_research_rounds=0,
+        retrieval_mode="hybrid",
+    )
+    monkeypatch.setattr(runner, "build_default_dependencies", lambda **_: dependencies)
+    monkeypatch.setattr(runner, "build_research_graph", lambda _: FakeGraph())
+    monkeypatch.setattr(
+        runner,
+        "write_run_summary",
+        lambda *_: {"completed_count": 1, "failed_count": 0},
+    )
+
+    input_path = tmp_path / "frames.tsv"
+    input_path.write_text("synthetic input", encoding="utf-8")
+    output_dir = tmp_path / "trace-run-001"
+
+    result = runner.run_experiment(
+        "frames",
+        input_path,
+        output_dir,
+        limit=1,
+        agent_model=agent_model,
+        agent_model_id="synthetic-agent",
+        evaluator_model=evaluator_model,
+        evaluator_model_id="synthetic-evaluator",
+        model_revision="synthetic-revision",
+    )
+
+    roots = [record for record in client.observations if record["parent"] is None]
+    assert [record["name"] for record in roots] == ["benchmark.task"]
+
+    task = roots[0]
+    assert task["kwargs"]["metadata"]["benchmark.dataset_id"] == "frames"
+    assert task["kwargs"]["metadata"]["benchmark.task_id"] == "frames-trace-001"
+    assert task["kwargs"]["metadata"]["benchmark.run_tag"] == "trace-run-001"
+    assert task["kwargs"]["input"]["question"] == item.question
+    assert task["span"].updates[-1]["output"]["status"] == "completed"
+    assert task["span"].updates[-1]["output"]["source_count"] == 1
+
+    researcher = next(
+        record for record in client.observations
+        if record["name"] == "researcher"
+    )
+    search = next(
+        record for record in client.observations
+        if record["name"] == "search.web"
+    )
+    generations = [
+        record for record in client.observations
+        if record["name"] == "llm.completion"
+    ]
+    assert researcher["parent"] == "benchmark.task"
+    assert search["parent"] == "researcher"
+    assert len(generations) == 2
+    assert {
+        record["kwargs"]["metadata"]["llm.model"]
+        for record in generations
+    } == {"synthetic-agent", "synthetic-evaluator"}
+    assert any(record["parent"] == "researcher" for record in generations)
+    assert any(record["parent"] == "benchmark.task" for record in generations)
+    assert result["completed_this_run"] == 1

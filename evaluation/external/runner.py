@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from research_core.llm import ChatModel, OpenAICompatibleChatModel
+from research_observability.instrumentation import InstrumentedChatModel
+from research_observability.tracing import observation
 
 from .adapters import load_browsecomp_plus_jsonl, load_deepresearch_bench_ii_jsonl, load_frames_tsv
 from .corpus import BrowseCompPlusCorpusSearchProvider
@@ -187,6 +189,7 @@ def _chat_model_name(model: ChatModel) -> str:
     return str(
         getattr(model, "model_id", None)
         or getattr(model, "model", None)
+        or getattr(model, "model_name", None)
         or type(model).__name__
     )
 
@@ -329,6 +332,12 @@ def run_experiment(
             timeout=float(os.getenv("EVAL_JUDGE_TIMEOUT_SECONDS", "120")),
         )
 
+    traced_judge = (
+        InstrumentedChatModel(judge, model_name=_chat_model_name(judge))
+        if judge is not None
+        else None
+    )
+
     provider = None
     provider_name = "tavily"
     fixed_corpus = None
@@ -441,56 +450,82 @@ def run_experiment(
                 "judge_type": resolved_judge_type if judge else None,
             }
             try:
-                report = graph.invoke({"question": record.question})["report"]
-                row["report"] = report
-                urls = [str(source["url"]) for source in report.get("sources", [])]
-                docids = [
-                    str(source["docid"])
-                    for source in report.get("sources", [])
-                    if source.get("docid")
-                ]
-                row["retrieved_source_urls"] = urls
-                row["retrieved_docids"] = docids
-                if dataset_id == "frames":
-                    if judge is None:
-                        raise RuntimeError("FRAMES answer extraction requires an evaluator model.")
-                    extracted_answer = _frames_answer_extract(
-                        record,
-                        report,
-                        judge,
-                        judge_type=resolved_judge_type,
-                    )
-                    row["extracted_answer"] = extracted_answer
-                    row["metrics"] = {
-                        "answer": score_frames_answer(
-                            extracted_answer["predicted_answer"],
-                            str(record.reference_answer or ""),
-                        ),
-                        "retrieval": score_frames_retrieval(record, urls, k=k),
-                    }
-                elif dataset_id == "browsecomp-plus":
-                    if judge is None:
-                        raise RuntimeError("BrowseComp-Plus answer judging requires an evaluator model.")
-                    row["metrics"] = {
-                        "retrieval": score_browsecomp_plus_retrieval(record, docids, k=k),
-                        "answer_judgment": _browsecomp_answer_judge(
+                with observation(
+                    "benchmark.task",
+                    metadata={
+                        "benchmark.dataset_id": dataset_id,
+                        "benchmark.task_id": record.task_id,
+                        "benchmark.run_tag": output_dir.name,
+                        "benchmark.git_commit": manifest.get("git_commit") or "unknown",
+                        "benchmark.agent_model": dependencies.llm_model or "unknown",
+                        "benchmark.agent_model_revision": manifest.get("agent_model_revision") or "unknown",
+                        "benchmark.judge_model": manifest.get("judge_model") or "unknown",
+                        "benchmark.judge_type": resolved_judge_type if judge is not None else "none",
+                    },
+                    input={"question": record.question},
+                ) as task_span:
+                    report = graph.invoke({"question": record.question})["report"]
+                    row["report"] = report
+                    urls = [str(source["url"]) for source in report.get("sources", [])]
+                    docids = [
+                        str(source["docid"])
+                        for source in report.get("sources", [])
+                        if source.get("docid")
+                    ]
+                    row["retrieved_source_urls"] = urls
+                    row["retrieved_docids"] = docids
+                    if dataset_id == "frames":
+                        if judge is None:
+                            raise RuntimeError("FRAMES answer extraction requires an evaluator model.")
+                        extracted_answer = _frames_answer_extract(
                             record,
                             report,
-                            judge,
+                            traced_judge,
                             judge_type=resolved_judge_type,
-                        ),
-                    }
-                else:
-                    if judge is None:
-                        raise RuntimeError("DRB II rubric scoring requires an evaluator model.")
-                    rubric_metrics, details = _drb2_judge(record, report, judge)
-                    row["metrics"] = {"report_rubric": rubric_metrics}
-                    row["rubric_judgments"] = details
-                    row["judge"] = {
-                        "model": _chat_model_name(judge),
-                        "type": resolved_judge_type,
-                        "revision": model_revision,
-                    }
+                        )
+                        row["extracted_answer"] = extracted_answer
+                        row["metrics"] = {
+                            "answer": score_frames_answer(
+                                extracted_answer["predicted_answer"],
+                                str(record.reference_answer or ""),
+                            ),
+                            "retrieval": score_frames_retrieval(record, urls, k=k),
+                        }
+                    elif dataset_id == "browsecomp-plus":
+                        if judge is None:
+                            raise RuntimeError("BrowseComp-Plus answer judging requires an evaluator model.")
+                        row["metrics"] = {
+                            "retrieval": score_browsecomp_plus_retrieval(record, docids, k=k),
+                            "answer_judgment": _browsecomp_answer_judge(
+                                record,
+                                report,
+                                traced_judge,
+                                judge_type=resolved_judge_type,
+                            ),
+                        }
+                    else:
+                        if judge is None:
+                            raise RuntimeError("DRB II rubric scoring requires an evaluator model.")
+                        rubric_metrics, details = _drb2_judge(record, report, traced_judge)
+                        row["metrics"] = {"report_rubric": rubric_metrics}
+                        row["rubric_judgments"] = details
+                        row["judge"] = {
+                            "model": _chat_model_name(judge),
+                            "type": resolved_judge_type,
+                            "revision": model_revision,
+                        }
+
+                    if hasattr(task_span, "update"):
+                        task_span.update(
+                            output={
+                                "status": "completed",
+                                "source_count": len(urls),
+                                "claim_count": len(report.get("claim_verifications", [])),
+                                "research_rounds": report.get("research_rounds", 0),
+                                "judge_type": resolved_judge_type if judge is not None else None,
+                                "metrics": row.get("metrics", {}),
+                            }
+                        )
                 row["status"] = "completed"
                 successful += 1
             except Exception as exc:  # noqa: BLE001 - record each task failure and continue the batch.
