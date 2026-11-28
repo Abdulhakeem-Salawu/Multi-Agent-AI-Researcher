@@ -1,0 +1,43 @@
+name: Deploy Modal research service
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feature/langgraph-foundation"]
+    paths:
+      - "deployment/modal_research_app.py"
+      - "research_agent/**"
+      - "research_core/**"
+      - "research_observability/**"
+      - "pyproject.toml"
+      - ".github/workflows/deploy-modal-research.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install Modal CLI
+        run: python -m pip install -e ".[cloud]"
+      - name: Deploy private GPU research service
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          TAVILY_KEY: ${{ secrets.TAVILY_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          LANGFUSE_BASE_URL: ${{ secrets.LANGFUSE_BASE_URL || vars.LANGFUSE_BASE_URL || 'https://cloud.langfuse.com' }}
+          LANGFUSE_TRACE_CONTENT: ${{ secrets.LANGFUSE_TRACE_CONTENT || vars.LANGFUSE_TRACE_CONTENT || 'true' }}
+          OTEL_SERVICE_NAME: multi-agent-ai-researcher-modal
+          MODAL_RESEARCH_MODEL_ID: Qwen/Qwen3-1.7B
+          MODAL_RESEARCH_MODEL_REVISION: main
+        run: modal deploy deployment/modal_research_app.py
