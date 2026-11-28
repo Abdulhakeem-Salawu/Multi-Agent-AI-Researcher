@@ -210,7 +210,11 @@ def test_external_benchmark_task_is_a_parent_trace_for_graph_and_evaluator(
     class RecordingLangfuse:
         def __init__(self):
             self.observations = []
+            self.scores = []
             self.flushed = False
+
+        def score_current_trace(self, **kwargs):
+            self.scores.append({"parent": current_observation.get(), **kwargs})
 
         @contextmanager
         def start_as_current_observation(self, **kwargs):
@@ -343,6 +347,15 @@ def test_external_benchmark_task_is_a_parent_trace_for_graph_and_evaluator(
     assert task["kwargs"]["input"]["question"] == item.question
     assert task["span"].updates[-1]["output"]["status"] == "completed"
     assert task["span"].updates[-1]["output"]["source_count"] == 1
+    score_names = {score["name"] for score in client.scores}
+    assert "benchmark.frames.answer.exact_match" in score_names
+    assert "benchmark.frames.answer.token_f1" in score_names
+    assert client.scores
+    assert all(score["parent"] == "benchmark.task" for score in client.scores)
+    assert (
+        task["span"].updates[-1]["output"]["langfuse_score_count"]
+        == len(client.scores)
+    )
 
     researcher = next(
         record for record in client.observations
