@@ -3,6 +3,9 @@ from __future__ import annotations
 import os
 
 import modal
+from dotenv import load_dotenv
+
+load_dotenv()
 
 from research_agent.dependencies import build_default_dependencies
 from research_agent.graph import build_research_graph
