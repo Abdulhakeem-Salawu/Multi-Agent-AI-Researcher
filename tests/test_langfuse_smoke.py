@@ -27,6 +27,10 @@ class FakeLangfuseClient:
         self.auth_checked = False
         self.flushed = False
         self.observations = []
+        self.scores = []
+
+    def score_current_trace(self, **kwargs):
+        self.scores.append(kwargs)
 
     def auth_check(self):
         self.auth_checked = True
@@ -68,6 +72,12 @@ def test_langfuse_smoke_captures_synthetic_llm_search_and_node_content_by_defaul
     assert root["kwargs"]["input"] == {"synthetic_question": SMOKE_QUESTION}
     assert root["kwargs"]["metadata"]["content_capture_enabled"] is True
     assert root["span"].updates[-1]["output"]["synthetic_llm_call_completed"] is True
+    assert root["span"].updates[-1]["output"]["synthetic_trace_score_count"] == 2
+    assert {score["name"] for score in client.scores} == {
+        "github_actions.langfuse_smoke.pipeline.synthetic_llm_completed",
+        "github_actions.langfuse_smoke.pipeline.synthetic_search_returned_results",
+    }
+    assert all(score["data_type"] == "BOOLEAN" for score in client.scores)
 
     llm = _by_name(client, "llm.completion")
     assert llm["kwargs"]["input"] == {
@@ -107,6 +117,7 @@ def test_langfuse_smoke_respects_explicit_content_capture_opt_out(monkeypatch):
     node = _by_name(client, "langfuse_content_capture_smoke_node")
     assert "input" not in node["kwargs"]
     assert not node["span"].updates
+    assert len(client.scores) == 2
 
 
 def test_langfuse_smoke_test_fails_when_required_credentials_are_missing(monkeypatch):
