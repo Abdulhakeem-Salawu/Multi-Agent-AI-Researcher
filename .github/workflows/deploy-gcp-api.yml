@@ -12,12 +12,18 @@ env:
   REGION: us-central1
   SERVICE_NAME: multi-agent-ai-researcher-api
   RUNTIME_SERVICE_ACCOUNT: research-api-runtime@pioneering-axe-233302.iam.gserviceaccount.com
+  MODAL_RESEARCH_URL: https://hakeemsalawu3--multi-agent-ai-researcher-research-api.us-east.modal.run
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install Modal CLI for one-time proxy-token provisioning
+        run: python -m pip install -e ".[cloud]"
       - id: auth
         name: Authenticate to Google Cloud with Workload Identity Federation
         uses: google-github-actions/auth@v2
@@ -25,33 +31,53 @@ jobs:
           workload_identity_provider: projects/676702284459/locations/global/workloadIdentityPools/github-actions/providers/github-provider
           service_account: research-api-deployer@pioneering-axe-233302.iam.gserviceaccount.com
       - uses: google-github-actions/setup-gcloud@v2
-      - name: Validate Modal endpoint and proxy credentials
+      - name: Create dedicated Modal proxy token if not provisioned yet
         env:
-          MODAL_RESEARCH_URL: ${{ vars.MODAL_RESEARCH_URL }}
-          MODAL_PROXY_TOKEN_ID: ${{ secrets.MODAL_PROXY_TOKEN_ID }}
-          MODAL_PROXY_TOKEN_SECRET: ${{ secrets.MODAL_PROXY_TOKEN_SECRET }}
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
         run: |
-          test -n "$MODAL_RESEARCH_URL" || { echo "Set the MODAL_RESEARCH_URL repository variable after deploying Modal."; exit 1; }
-          test -n "$MODAL_PROXY_TOKEN_ID" || { echo "Set the MODAL_PROXY_TOKEN_ID repository secret."; exit 1; }
-          test -n "$MODAL_PROXY_TOKEN_SECRET" || { echo "Set the MODAL_PROXY_TOKEN_SECRET repository secret."; exit 1; }
-      - name: Create or update Modal proxy-token secrets
-        env:
-          MODAL_PROXY_TOKEN_ID: ${{ secrets.MODAL_PROXY_TOKEN_ID }}
-          MODAL_PROXY_TOKEN_SECRET: ${{ secrets.MODAL_PROXY_TOKEN_SECRET }}
-        run: |
-          for secret_name in modal-proxy-token-id modal-proxy-token-secret; do
-            gcloud secrets describe "$secret_name" --project="$PROJECT_ID" >/dev/null 2>&1 || \
-              gcloud secrets create "$secret_name" --replication-policy=automatic --project="$PROJECT_ID"
-          done
-          printf '%s' "$MODAL_PROXY_TOKEN_ID" | gcloud secrets versions add modal-proxy-token-id --data-file=- --project="$PROJECT_ID"
-          printf '%s' "$MODAL_PROXY_TOKEN_SECRET" | gcloud secrets versions add modal-proxy-token-secret --data-file=- --project="$PROJECT_ID"
+          if ! gcloud secrets describe modal-proxy-token-id --project="$PROJECT_ID" >/dev/null 2>&1 || \
+             ! gcloud secrets describe modal-proxy-token-secret --project="$PROJECT_ID" >/dev/null 2>&1; then
+            modal workspace proxy-tokens create --name gcp-multi-agent-researcher --json > "$RUNNER_TEMP/modal-proxy-token.json"
+            python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          payload = json.loads(Path(os.environ["RUNNER_TEMP"] + "/modal-proxy-token.json").read_text())
+          values = []
+
+          def collect(value):
+              if isinstance(value, dict):
+                  for nested in value.values():
+                      collect(nested)
+              elif isinstance(value, list):
+                  for nested in value:
+                      collect(nested)
+              elif isinstance(value, str):
+                  values.append(value)
+
+          collect(payload)
+          token_id = next((value for value in values if value.startswith("wk-")), None)
+          token_secret = next((value for value in values if value.startswith("ws-")), None)
+          if not token_id or not token_secret:
+              raise SystemExit("Modal proxy-token JSON did not contain the expected token ID and secret.")
+          with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
+              output.write("MODAL_PROXY_TOKEN_ID=" + token_id + chr(10))
+              output.write("MODAL_PROXY_TOKEN_SECRET=" + token_secret + chr(10))
+          PY
+            for secret_name in modal-proxy-token-id modal-proxy-token-secret; do
+              gcloud secrets describe "$secret_name" --project="$PROJECT_ID" >/dev/null 2>&1 || \
+                gcloud secrets create "$secret_name" --replication-policy=automatic --project="$PROJECT_ID"
+            done
+            printf '%s' "$MODAL_PROXY_TOKEN_ID" | gcloud secrets versions add modal-proxy-token-id --data-file=- --project="$PROJECT_ID"
+            printf '%s' "$MODAL_PROXY_TOKEN_SECRET" | gcloud secrets versions add modal-proxy-token-secret --data-file=- --project="$PROJECT_ID"
+          fi
       - name: Grant Cloud Run runtime access to proxy-token secrets
         run: |
           gcloud secrets add-iam-policy-binding modal-proxy-token-id --member="serviceAccount:$RUNTIME_SERVICE_ACCOUNT" --role=roles/secretmanager.secretAccessor --project="$PROJECT_ID"
           gcloud secrets add-iam-policy-binding modal-proxy-token-secret --member="serviceAccount:$RUNTIME_SERVICE_ACCOUNT" --role=roles/secretmanager.secretAccessor --project="$PROJECT_ID"
       - name: Deploy private Cloud Run API
-        env:
-          MODAL_RESEARCH_URL: ${{ vars.MODAL_RESEARCH_URL }}
         run: |
           gcloud run deploy "$SERVICE_NAME" \
             --source=. \
