@@ -7,6 +7,7 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from dotenv import load_dotenv
 
 from research_agent.dependencies import ResearchSettings
 from research_agent.graph import build_default_graph
@@ -20,6 +21,8 @@ class ResearchRequest(BaseModel):
 
 
 def create_app() -> FastAPI:
+    load_dotenv()
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
