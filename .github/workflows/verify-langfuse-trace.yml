@@ -1,11 +1,6 @@
 name: Verify Langfuse benchmark trace hierarchy
 
 on:
-  push:
-    branches: ["feature/langgraph-foundation"]
-    paths:
-      - ".github/workflows/verify-langfuse-trace.yml"
-      - "scripts/verify_langfuse_trace.py"
   workflow_dispatch:
     inputs:
       run_tag:
