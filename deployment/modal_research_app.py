@@ -5,12 +5,12 @@ import os
 import modal
 from dotenv import load_dotenv
 
-load_dotenv()
-
 from research_agent.dependencies import build_default_dependencies
 from research_agent.graph import build_research_graph
 from research_agent.modal_service import create_modal_research_api
 from research_core.llm import TransformersQwen3ChatModel
+
+load_dotenv()
 
 APP_NAME = "multi-agent-ai-researcher"
 DEFAULT_MODEL_ID = "Qwen/Qwen3-1.7B"
