@@ -51,7 +51,7 @@ def _base_url() -> str:
 
 
 def _api_get(base_url: str, public_key: str, secret_key: str, params: dict[str, str]) -> dict:
-    token = base64.b64encode(f"{public_key}:{secret_key}".encode("utf-8")).decode("ascii")
+    token = base64.b64encode(f"{public_key}:{secret_key}".encode()).decode("ascii")
     url = f"{base_url}/api/public/v2/observations?{urlencode(params)}"
     request = Request(
         url,
@@ -70,7 +70,7 @@ def _api_get(base_url: str, public_key: str, secret_key: str, params: dict[str, 
     except (URLError, TimeoutError) as exc:
         raise RuntimeError("Could not reach the Langfuse Observations API.") from exc
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
-        raise RuntimeError("Langfuse Observations API returned an unexpected response.")
+        raise TypeError("Langfuse Observations API returned an unexpected response.")
     return payload
 
 
