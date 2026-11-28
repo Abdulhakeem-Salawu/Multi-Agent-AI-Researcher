@@ -40,7 +40,7 @@ def _secret_values() -> dict[str, str | None]:
         "RETRIEVAL_MODE",
     )
     return {
-        key: value.strip().replace("\\r", "").replace("\\n", "")
+        key: value.strip().replace("\r", "").replace("\n", "")
         for key in keys
         if (value := os.getenv(key)) is not None and value.strip()
     }
