@@ -79,7 +79,7 @@ def create_modal_research_api(
             )
         except (RuntimeError, ValueError, ValidationError) as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-        except Exception as exc:  # noqa: BLE001 - the caller receives a safe error class, not a traceback.
+        except Exception as exc:
             raise HTTPException(
                 status_code=502,
                 detail=f"Research workflow failed: {type(exc).__name__}.",
