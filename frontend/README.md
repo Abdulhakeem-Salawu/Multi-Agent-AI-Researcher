@@ -51,3 +51,20 @@ The backend defaults `FRONTEND_ORIGINS` to `http://localhost:5173,http://127.0.0
 The backend currently executes a research request synchronously and returns the completed report. The loading state is therefore request-level, not a live stream of LangGraph node progress. Run history, streaming updates, authentication, and user feedback are future milestones.
 
 The frontend only talks to the FastAPI service. Keep Tavily, model-provider, Modal, and Langfuse credentials on the backend; never expose them through `VITE_*` variables.
+
+
+## Deploy to Netlify
+
+The repository root contains a `netlify.toml` with the exact Vite build settings. When importing the GitHub repository into Netlify, choose **Configure manually** rather than asking a setup agent to modify the repository.
+
+The frontend is in a monorepo subdirectory, so the Netlify configuration sets:
+
+- Base directory: `frontend`
+- Build command: `npm run build`
+- Publish directory: `dist` (relative to `frontend`)
+- Node.js: `22.12.0`
+- SPA fallback: serve `index.html` for client-side routes
+
+The pull request that contains the frontend is still on `feature/langgraph-foundation`; it is not merged into `main`. During initial Netlify setup, select `feature/langgraph-foundation` as the production branch so Netlify builds the committed frontend. You can switch the production branch to `main` after the PR is merged.
+
+Do not set a made-up API URL or put credentials in Netlify. A production build without `VITE_API_BASE_URL` renders the frontend and reports that the backend is not connected. Set `VITE_API_BASE_URL` only when the secure GCP API access endpoint is ready. The current GCP Cloud Run backend is private and must not be called directly from browser code without an authenticated gateway.
