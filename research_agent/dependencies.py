@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 
 from research_core.llm import ChatModel, OpenAICompatibleChatModel
 from research_core.search import SearchProvider, TavilySearchProvider
-from research_core.storage import ResearchRunStore
+from research_core.storage import ResearchRunStorage, build_run_store
 
 
 @dataclass(frozen=True)
@@ -54,7 +54,7 @@ class ResearchDependencies:
     retrieval_mode: str = "hybrid"
     search_provider_name: str = "custom"
     max_question_chars: int = 2000
-    store: ResearchRunStore | None = None
+    store: ResearchRunStorage | None = None
 
 
 def build_default_dependencies(
@@ -98,5 +98,5 @@ def build_default_dependencies(
         retrieval_mode=settings.retrieval_mode,
         search_provider_name=search_provider_name,
         max_question_chars=2000,
-        store=ResearchRunStore(settings.database_path) if store_results else None,
+        store=build_run_store(settings.database_path) if store_results else None,
     )
