@@ -1,6 +1,7 @@
 import type { HealthResponse, ResearchReport } from "../types/research";
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://localhost:8000")
+const configuredApiUrl = import.meta.env.VITE_API_BASE_URL?.trim();
+const API_BASE_URL = (configuredApiUrl || (import.meta.env.DEV ? "http://localhost:8000" : ""))
   .trim()
   .replace(/\/+$/, "");
 
@@ -20,6 +21,12 @@ async function readError(response: Response): Promise<string> {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  if (!API_BASE_URL) {
+    throw new Error(
+      "The research API has not been connected to this deployment yet. Set VITE_API_BASE_URL in the Netlify environment variables after the secure backend endpoint is ready.",
+    );
+  }
+
   let response: Response;
 
   try {
