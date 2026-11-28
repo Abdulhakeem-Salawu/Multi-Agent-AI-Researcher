@@ -61,3 +61,68 @@ Relevant-source URLs must be human-labelled. A high citation-integrity or review
 The `.github/workflows/langfuse-smoke.yml` workflow uses the repository secret names above. Run **Actions → Langfuse connectivity → Run workflow** on `feature/langgraph-foundation`, or let it run when its workflow/script files are pushed to that branch.
 
 It calls the SDK's `auth_check()`, sends one synthetic observation, and flushes it. It does not include a real research question or source content. The workflow is not attached to pull-request events, so credentials are not passed to untrusted fork PR jobs.
+
+
+## Modal interactive research service
+
+The interactive GPU service is deployed separately from `evaluation/external/modal_app.py`, which remains dedicated to benchmark jobs.
+
+### Deploy the Modal service
+
+From the repository root, install the cloud and observability extras and authenticate the Modal CLI:
+
+```bash
+pip install -e '.[cloud,observability]'
+modal setup
+```
+
+Configure these values in the deployment shell or project `.env` file before deployment:
+
+- `TAVILY_KEY` (or `TAVILY_API_KEY`) for live search.
+- `HF_TOKEN` if Hugging Face requires authentication for the selected model.
+- `MODAL_RESEARCH_MODEL_ID=Qwen/Qwen3-1.7B` (optional; this is the default).
+- `MODAL_RESEARCH_MODEL_REVISION=main` (optional; the model adapter resolves the ref to an immutable commit).
+- Langfuse keys and URL, `LANGFUSE_TRACE_CONTENT=true`, and OTLP exporter settings when observability is enabled.
+
+Deploy:
+
+```bash
+modal deploy deployment/modal_research_app.py
+```
+
+The app is named `multi-agent-ai-researcher`. Its `research_api` function runs the existing LangGraph graph with a container-scoped Qwen model on an L4 GPU, uses the shared Qwen Hugging Face cache volume, and exposes `/health` plus `POST /v1/research`. Modal scales to at most two GPU containers in this initial configuration. Model loading happens during container startup, so the first request to a cold container has additional latency.
+
+### Create a dedicated proxy token
+
+The Modal ASGI endpoint has `requires_proxy_auth=True`. Create a dedicated proxy token for the GCP backend:
+
+```bash
+modal workspace proxy-tokens create --name gcp-multi-agent-researcher
+```
+
+Store the one-time displayed token ID and secret in GCP Secret Manager. These are **proxy tokens** (ID prefix `wk-`, secret prefix `ws-`), not Modal API tokens (ID prefix `ak-`, secret prefix `as-`). The GCP API sends them as `Modal-Key` and `Modal-Secret` headers. Do not use GitHub Actions' `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` for this runtime connection.
+
+### Configure the GCP Cloud Run API
+
+Set the following Cloud Run environment variables:
+
+| Variable | Value |
+|---|---|
+| `RESEARCH_EXECUTION_BACKEND` | `modal` |
+| `MODAL_RESEARCH_URL` | The deployed Modal `research_api` HTTPS URL |
+| `MODAL_PROXY_TOKEN_ID` | Secret Manager reference to `modal-proxy-token-id` |
+| `MODAL_PROXY_TOKEN_SECRET` | Secret Manager reference to `modal-proxy-token-secret` |
+| `MODAL_RESEARCH_TIMEOUT_SECONDS` | `900` initially; tune to the graph's maximum expected runtime |
+| `RESEARCH_DB_PATH` | Durable GCP database path/configuration (do not use local container disk for production history) |
+
+The FastAPI API retains local graph execution when `RESEARCH_EXECUTION_BACKEND=local`. With `modal`, it sends the question and a correlation ID to Modal, validates the returned `ResearchReport`, then stores the report in the GCP backend's configured run store. This milestone's SQLite store is suitable for local development only; Cloud Run production requires the PostgreSQL/Cloud SQL persistence milestone.
+
+### Security and operations
+
+- Keep Modal proxy credentials, Hugging Face credentials and Tavily credentials out of Netlify and browser code.
+- Keep the Modal function private behind proxy authentication; do not enable unauthenticated access.
+- Use a dedicated proxy token and rotate/revoke it through `modal workspace proxy-tokens` if exposed.
+- GCP's timeout must exceed the expected research execution time. The GCP client deliberately does not automatically retry a timed-out request because the original GPU job may still be running.
+- The first implementation is synchronous request/response. Durable asynchronous jobs, callback delivery, and streaming node progress are subsequent work.
+- The initial Modal function allows up to two GPU containers; increase only after observing latency, concurrency and GPU cost.
+- Langfuse content capture is enabled by default in the Modal container. Set `LANGFUSE_TRACE_CONTENT=false` when full prompt/source content should not be retained.
