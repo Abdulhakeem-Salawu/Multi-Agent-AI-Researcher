@@ -29,6 +29,7 @@ for role in \
   gcloud projects add-iam-policy-binding "$PROJECT_ID" \
     --member="serviceAccount:$DEPLOY_SA" \
     --role="$role" \
+    --condition=None \
     --quiet
 done
 
@@ -42,6 +43,7 @@ for role in roles/datastore.user roles/logging.logWriter roles/monitoring.metric
   gcloud projects add-iam-policy-binding "$PROJECT_ID" \
     --member="serviceAccount:$RUNTIME_SA" \
     --role="$role" \
+    --condition=None \
     --quiet
 done
 
