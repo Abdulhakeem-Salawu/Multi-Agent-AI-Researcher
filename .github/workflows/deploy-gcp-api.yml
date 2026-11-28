@@ -2,18 +2,6 @@ name: Deploy GCP research API
 
 on:
   workflow_dispatch:
-  push:
-    branches: ["feature/langgraph-foundation"]
-    paths:
-      - "research_agent/**"
-      - "research_core/**"
-      - "research_observability/**"
-      - "pyproject.toml"
-      - "requirements.txt"
-      - "Procfile"
-      - ".python-version"
-      - ".gcloudignore"
-      - ".github/workflows/deploy-gcp-api.yml"
 
 permissions:
   contents: read
