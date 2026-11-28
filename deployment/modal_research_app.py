@@ -101,6 +101,8 @@ def research_api():
         max_input_tokens=24576,
         enable_thinking=False,
     )
+    # Persist the downloaded model snapshot so later cold starts can reuse it.
+    hf_cache.commit()
 
     dependencies = build_default_dependencies(
         llm=chat_model,
