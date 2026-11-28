@@ -4,15 +4,21 @@ from contextlib import contextmanager
 
 import pytest
 
-from scripts.langfuse_smoke import run_smoke_test
+from scripts.langfuse_smoke import (
+    SMOKE_QUESTION,
+    SMOKE_SEARCH_QUERY,
+    SMOKE_SOURCE_TEXT,
+    SMOKE_SYSTEM_PROMPT,
+    run_smoke_test,
+)
 
 
 class FakeSpan:
     def __init__(self):
-        self.output = None
+        self.updates = []
 
     def update(self, **kwargs):
-        self.output = kwargs.get("output")
+        self.updates.append(kwargs)
 
 
 class FakeLangfuseClient:
@@ -20,19 +26,17 @@ class FakeLangfuseClient:
         self.auth_result = auth_result
         self.auth_checked = False
         self.flushed = False
-        self.name = None
-        self.metadata = None
-        self.span = FakeSpan()
+        self.observations = []
 
     def auth_check(self):
         self.auth_checked = True
         return self.auth_result
 
     @contextmanager
-    def start_as_current_observation(self, *, as_type, name, metadata):
-        self.name = name
-        self.metadata = metadata
-        yield self.span
+    def start_as_current_observation(self, **kwargs):
+        span = FakeSpan()
+        self.observations.append({"kwargs": kwargs, "span": span})
+        yield span
 
     def flush(self):
         self.flushed = True
@@ -44,18 +48,65 @@ def set_required_credentials(monkeypatch):
     monkeypatch.setenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com")
 
 
-def test_langfuse_smoke_test_checks_auth_sends_synthetic_observation_and_flushes(monkeypatch):
+def _by_name(client, name):
+    return next(
+        item for item in client.observations if item["kwargs"]["name"] == name
+    )
+
+
+def test_langfuse_smoke_captures_synthetic_llm_search_and_node_content_by_default(monkeypatch):
     set_required_credentials(monkeypatch)
-    monkeypatch.setenv("LANGFUSE_TRACE_CONTENT", "false")
+    monkeypatch.delenv("LANGFUSE_TRACE_CONTENT", raising=False)
     client = FakeLangfuseClient()
 
     run_smoke_test(client)
 
     assert client.auth_checked is True
     assert client.flushed is True
-    assert client.name == "github-actions.langfuse-connection-check"
-    assert client.metadata["content_capture_enabled"] is False
-    assert client.span.output["status"] == "connected"
+
+    root = _by_name(client, "github-actions.langfuse-content-capture-check")
+    assert root["kwargs"]["input"] == {"synthetic_question": SMOKE_QUESTION}
+    assert root["kwargs"]["metadata"]["content_capture_enabled"] is True
+    assert root["span"].updates[-1]["output"]["synthetic_llm_call_completed"] is True
+
+    llm = _by_name(client, "llm.completion")
+    assert llm["kwargs"]["input"] == {
+        "system_prompt": SMOKE_SYSTEM_PROMPT,
+        "user_prompt": SMOKE_QUESTION,
+    }
+    assert llm["span"].updates[-1]["output"].startswith("Synthetic model response")
+
+    search = _by_name(client, "search.web")
+    assert search["kwargs"]["input"] == {
+        "query": SMOKE_SEARCH_QUERY,
+        "max_results": 3,
+    }
+    search_output = search["span"].updates[-1]["output"]
+    assert search_output["results"][0]["raw_content"] == SMOKE_SOURCE_TEXT
+
+    node = _by_name(client, "langfuse_content_capture_smoke_node")
+    assert node["kwargs"]["input"]["question"] == SMOKE_QUESTION
+    assert node["span"].updates[-1]["output"]["status"] == "completed"
+
+
+def test_langfuse_smoke_respects_explicit_content_capture_opt_out(monkeypatch):
+    set_required_credentials(monkeypatch)
+    monkeypatch.setenv("LANGFUSE_TRACE_CONTENT", "false")
+    client = FakeLangfuseClient()
+
+    run_smoke_test(client)
+
+    llm = _by_name(client, "llm.completion")
+    assert "input" not in llm["kwargs"]
+    assert not llm["span"].updates
+
+    search = _by_name(client, "search.web")
+    assert "input" not in search["kwargs"]
+    assert not search["span"].updates
+
+    node = _by_name(client, "langfuse_content_capture_smoke_node")
+    assert "input" not in node["kwargs"]
+    assert not node["span"].updates
 
 
 def test_langfuse_smoke_test_fails_when_required_credentials_are_missing(monkeypatch):
