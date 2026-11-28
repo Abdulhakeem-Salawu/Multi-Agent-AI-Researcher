@@ -63,6 +63,7 @@ def build_default_dependencies(
     search_provider_name: str = "tavily",
     llm: ChatModel | None = None,
     llm_model: str | None = None,
+    store_results: bool = True,
 ) -> ResearchDependencies:
     settings = ResearchSettings.from_environment()
     if search_provider is None:
@@ -97,5 +98,5 @@ def build_default_dependencies(
         retrieval_mode=settings.retrieval_mode,
         search_provider_name=search_provider_name,
         max_question_chars=2000,
-        store=ResearchRunStore(settings.database_path),
+        store=ResearchRunStore(settings.database_path) if store_results else None,
     )
