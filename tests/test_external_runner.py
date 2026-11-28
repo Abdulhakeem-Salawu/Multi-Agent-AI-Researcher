@@ -15,6 +15,8 @@ from evaluation.external.runner import (
     _frames_answer_extract,
     _prepare_resume_manifest,
 )
+from research_agent import dependencies as agent_dependencies
+from research_agent import graph as agent_graph
 from research_core.schemas import SearchHit
 from research_observability import tracing
 from research_observability.instrumentation import (
@@ -22,9 +24,6 @@ from research_observability.instrumentation import (
     InstrumentedSearchProvider,
 )
 from research_observability.tracing import instrument_node
-
-from research_agent import dependencies as agent_dependencies
-from research_agent import graph as agent_graph
 
 
 class FakeJudge:
