@@ -189,3 +189,46 @@ def test_instrumented_node_records_full_state_and_output_by_default(monkeypatch)
     record = records[0]
     assert record["kwargs"]["input"] == state
     assert record["span"].updates[-1]["output"] == result
+
+
+def test_score_current_trace_metrics_submits_numeric_and_boolean_leaves(monkeypatch):
+    records = []
+
+    class RecordingClient:
+        def score_current_trace(self, **kwargs):
+            records.append(kwargs)
+
+    monkeypatch.setattr(tracing, "get_langfuse_client", lambda: RecordingClient())
+    submitted = tracing.score_current_trace_metrics(
+        {
+            "answer": {"exact_match": 1.0, "token_f1": 0.75},
+            "answer_judgment": {"correct": True, "reason": "synthetic test"},
+            "missing": None,
+            "invalid": float("nan"),
+        },
+        prefix="benchmark.frames",
+        comment="Synthetic evaluator result.",
+        metadata={"benchmark.task_id": "frames-test-001"},
+    )
+
+    assert submitted == 3
+    by_name = {record["name"]: record for record in records}
+    assert by_name["benchmark.frames.answer.exact_match"]["value"] == 1.0
+    assert by_name["benchmark.frames.answer.exact_match"]["data_type"] == "NUMERIC"
+    assert by_name["benchmark.frames.answer_judgment.correct"]["value"] == 1.0
+    assert by_name["benchmark.frames.answer_judgment.correct"]["data_type"] == "BOOLEAN"
+    assert by_name["benchmark.frames.answer.token_f1"]["metadata"] == {
+        "benchmark.task_id": "frames-test-001"
+    }
+
+
+def test_score_current_trace_metrics_is_noop_without_langfuse(monkeypatch):
+    monkeypatch.setattr(tracing, "get_langfuse_client", lambda: None)
+
+    submitted = tracing.score_current_trace_metrics(
+        {"answer": {"exact_match": 1.0}},
+        prefix="benchmark.frames",
+    )
+
+    assert submitted == 0
+
