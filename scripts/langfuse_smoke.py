@@ -11,6 +11,7 @@ from research_observability.tracing import (
     flush_telemetry,
     instrument_node,
     observation,
+    score_current_trace_metrics,
     trace_content_enabled,
 )
 
@@ -113,6 +114,21 @@ def run_smoke_test(client: Any | None = None) -> None:
                     "source_count": len(hits),
                 }
             )
+            score_count = score_current_trace_metrics(
+                {
+                    "pipeline": {
+                        "synthetic_llm_completed": bool(answer),
+                        "synthetic_search_returned_results": len(hits) > 0,
+                    }
+                },
+                prefix="github_actions.langfuse_smoke",
+                comment="Synthetic-only connectivity and trace-score smoke test.",
+                metadata=metadata,
+            )
+            if score_count != 2:
+                raise RuntimeError(
+                    f"Expected 2 synthetic Langfuse trace scores to be queued; received {score_count}."
+                )
             if hasattr(root_span, "update"):
                 root_span.update(
                     output={
@@ -122,6 +138,7 @@ def run_smoke_test(client: Any | None = None) -> None:
                         "synthetic_llm_call_completed": bool(answer),
                         "synthetic_search_results": len(hits),
                         "synthetic_graph_node_status": node_output["status"],
+                        "synthetic_trace_score_count": score_count,
                     }
                 )
 
@@ -130,7 +147,7 @@ def run_smoke_test(client: Any | None = None) -> None:
     mode = "full synthetic inputs/outputs" if content_capture else "metadata-only (explicit opt-out)"
     print(
         "Langfuse authentication succeeded; flushed synthetic LLM, search and "
-        f"graph-node traces ({mode})."
+        f"graph-node traces and 2 synthetic trace scores ({mode})."
     )
 
 
