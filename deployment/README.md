@@ -126,3 +126,10 @@ The FastAPI API retains local graph execution when `RESEARCH_EXECUTION_BACKEND=l
 - The first implementation is synchronous request/response. Durable asynchronous jobs, callback delivery, and streaming node progress are subsequent work.
 - The initial Modal function allows up to two GPU containers; increase only after observing latency, concurrency and GPU cost.
 - Langfuse content capture is enabled by default in the Modal container. Set `LANGFUSE_TRACE_CONTENT=false` when full prompt/source content should not be retained.
+
+
+## GCP persistence selection
+
+For the GCP API, set `RESEARCH_STORAGE_BACKEND=firestore`. The existing project database is the Firestore Native Standard `(default)` database in `us-central1`; keep Cloud Run in `us-central1` to avoid cross-region Firestore traffic. The GCP runtime service account needs `roles/datastore.user`. The `gcp` optional dependency installs `google-cloud-firestore`.
+
+The free quota currently includes 1 GiB stored data, 50,000 reads/day, 20,000 writes/day, 20,000 deletes/day and 10 GiB monthly outbound transfer. Usage above these allowances may be billed. TTL, PITR, backups, restore and clone operations do not have free usage. Do not enable these features in the initial deployment.
