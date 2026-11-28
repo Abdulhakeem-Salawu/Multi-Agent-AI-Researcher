@@ -13,7 +13,7 @@ from research_agent.dependencies import ResearchSettings
 from research_agent.graph import build_default_graph
 from research_agent.modal_client import ModalResearchClient, ModalResearchError
 from research_core.schemas import ResearchReport
-from research_core.storage import ResearchRunStore
+from research_core.storage import build_run_store
 from research_observability.metrics import prometheus_payload, track_research_run
 from research_observability.tracing import flush_telemetry, observation
 
@@ -97,7 +97,7 @@ def create_app() -> FastAPI:
                     report_model = ResearchReport.model_validate(remote_report)
                     settings = ResearchSettings.from_environment()
                     report = report_model.model_dump(mode="json")
-                    report["run_id"] = ResearchRunStore(settings.database_path).save(report_model)
+                    report["run_id"] = build_run_store(settings.database_path).save(report_model)
                 else:
                     graph = build_default_graph()
                     result = graph.invoke(
@@ -128,7 +128,7 @@ def create_app() -> FastAPI:
     @app.get("/runs/{run_id}")
     def get_run(run_id: int) -> dict:
         settings = ResearchSettings.from_environment()
-        report = ResearchRunStore(settings.database_path).get(run_id)
+        report = build_run_store(settings.database_path).get(run_id)
         if report is None:
             raise HTTPException(status_code=404, detail="Research run not found.")
         return report
