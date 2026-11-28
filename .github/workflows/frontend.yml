@@ -5,6 +5,7 @@ on:
     branches: ["main", "feature/**"]
     paths:
       - "frontend/**"
+      - "netlify.toml"
       - ".github/workflows/frontend.yml"
   pull_request:
     branches: ["main"]
