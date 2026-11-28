@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field
 
 from research_agent.dependencies import ResearchSettings
 from research_agent.graph import build_default_graph
+from research_agent.modal_client import ModalResearchClient, ModalResearchError
+from research_core.schemas import ResearchReport
 from research_core.storage import ResearchRunStore
 from research_observability.metrics import prometheus_payload, track_research_run
 from research_observability.tracing import flush_telemetry, observation
@@ -71,20 +73,39 @@ def create_app() -> FastAPI:
     @app.post("/research")
     def research(request: ResearchRequest) -> dict:
         thread_id = str(uuid4())
+        backend = os.getenv("RESEARCH_EXECUTION_BACKEND", "local").strip().lower()
+        if backend not in {"local", "modal"}:
+            raise HTTPException(
+                status_code=500,
+                detail="RESEARCH_EXECUTION_BACKEND must be either 'local' or 'modal'.",
+            )
+
         try:
             with track_research_run("api"), observation(
                 "research.run",
                 metadata={
                     "research.entrypoint": "api",
+                    "research.execution_backend": backend,
                     "research.run_id": thread_id,
                 },
             ) as span:
-                graph = build_default_graph()
-                result = graph.invoke(
-                    {"question": request.question},
-                    config={"configurable": {"thread_id": thread_id}},
-                )
-                report = result["report"]
+                if backend == "modal":
+                    remote_report = ModalResearchClient.from_environment().run_research(
+                        request.question,
+                        request_id=thread_id,
+                    )
+                    report_model = ResearchReport.model_validate(remote_report)
+                    settings = ResearchSettings.from_environment()
+                    report = report_model.model_dump(mode="json")
+                    report["run_id"] = ResearchRunStore(settings.database_path).save(report_model)
+                else:
+                    graph = build_default_graph()
+                    result = graph.invoke(
+                        {"question": request.question},
+                        config={"configurable": {"thread_id": thread_id}},
+                    )
+                    report = result["report"]
+
                 if hasattr(span, "update"):
                     span.update(
                         output={
@@ -92,10 +113,11 @@ def create_app() -> FastAPI:
                             "source_count": len(report.get("sources", [])),
                             "claim_count": len(report.get("claim_verifications", [])),
                             "research_rounds": report.get("research_rounds", 0),
+                            "execution_backend": backend,
                         }
                     )
                 return report
-        except (RuntimeError, ValueError) as exc:
+        except (RuntimeError, ValueError, ModalResearchError) as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(
