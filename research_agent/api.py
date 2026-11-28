@@ -4,10 +4,10 @@ import os
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from dotenv import load_dotenv
 
 from research_agent.dependencies import ResearchSettings
 from research_agent.graph import build_default_graph
