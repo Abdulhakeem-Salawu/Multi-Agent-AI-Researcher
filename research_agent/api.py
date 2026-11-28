@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Response
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from research_agent.dependencies import ResearchSettings
@@ -28,6 +30,24 @@ def create_app() -> FastAPI:
         version="0.1.0",
         description="Evidence-grounded multi-agent research orchestrated with LangGraph.",
         lifespan=lifespan,
+    )
+
+    configured_origins = os.getenv(
+        "FRONTEND_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    )
+    allowed_origins = [
+        origin.strip().rstrip("/")
+        for origin in configured_origins.split(",")
+        if origin.strip()
+    ]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=allowed_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type"],
+        max_age=600,
     )
 
     @app.get("/health")
