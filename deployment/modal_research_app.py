@@ -46,7 +46,7 @@ def _secret_values() -> dict[str, str | None]:
     }
 
 
-APP = modal.App(APP_NAME)
+app = modal.App(APP_NAME)
 runtime_secret = modal.Secret.from_dict(_secret_values())
 hf_cache = modal.Volume.from_name(HF_CACHE_VOLUME_NAME, create_if_missing=True)
 
@@ -77,7 +77,7 @@ base_image = (
 )
 
 
-@APP.function(
+@app.function(
     image=base_image,
     gpu="L4",
     cpu=8,
