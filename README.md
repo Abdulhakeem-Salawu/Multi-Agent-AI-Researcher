@@ -48,6 +48,32 @@ Intake & validation -> Research planner
 
 Search tasks and claim verifiers are dispatched independently with LangGraph `Send`. State reducers merge parallel search outputs, errors and per-claim verification results. Search results are sorted deterministically before ranking, and a verifier's evidence quotes are checked against the exact retrieved source text before they are retained.
 
+## Vue frontend
+
+A Vue 3 + TypeScript research workspace is available in `frontend/`. It connects to the FastAPI API and renders completed research reports, retrieved sources, claim verification evidence and reviewer feedback.
+
+Start the backend from the repository root:
+
+```bash
+pip install -e '.[dev,observability]'
+cp .env.example .env
+# Configure TAVILY_API_KEY and your model endpoint
+uvicorn research_agent.api:app --reload --port 8000
+```
+
+In a second terminal, start the frontend:
+
+```bash
+cd frontend
+cp .env.example .env.local
+npm install
+npm run dev
+```
+
+Open http://localhost:5173. The frontend reads `VITE_API_BASE_URL` (default `http://localhost:8000`). The backend allows the two local Vite origins by default; configure `FRONTEND_ORIGINS` as an exact comma-separated list for deployment. See [frontend/README.md](frontend/README.md).
+
+The API currently runs each research request synchronously. The initial UI shows request-level loading rather than simulated agent progress. Streaming node updates and persistent run history are follow-on API/UI work.
+
 ## Quick start
 
 Python 3.10+ is required.
