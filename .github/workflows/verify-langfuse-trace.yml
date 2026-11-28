@@ -1,0 +1,32 @@
+name: Verify Langfuse benchmark trace hierarchy
+
+on:
+  push:
+    branches: ["feature/langgraph-foundation"]
+    paths:
+      - ".github/workflows/verify-langfuse-trace.yml"
+      - "scripts/verify_langfuse_trace.py"
+  workflow_dispatch:
+    inputs:
+      run_tag:
+        description: Modal benchmark run tag (GitHub Actions run ID plus attempt)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify-trace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      LANGFUSE_BASE_URL: ${{ secrets.LANGFUSE_BASE_URL || vars.LANGFUSE_BASE_URL || 'https://cloud.langfuse.com' }}
+      LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+      LANGFUSE_EXPECTED_RUN_TAG: ${{ inputs.run_tag || '46146205549-1' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Verify actual Langfuse trace parentage
+        run: python scripts/verify_langfuse_trace.py
