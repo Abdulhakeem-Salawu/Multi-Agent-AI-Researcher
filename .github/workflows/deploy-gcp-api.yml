@@ -25,7 +25,33 @@ jobs:
           workload_identity_provider: projects/676702284459/locations/global/workloadIdentityPools/github-actions/providers/github-provider
           service_account: research-api-deployer@pioneering-axe-233302.iam.gserviceaccount.com
       - uses: google-github-actions/setup-gcloud@v2
+      - name: Validate Modal endpoint and proxy credentials
+        env:
+          MODAL_RESEARCH_URL: ${{ vars.MODAL_RESEARCH_URL }}
+          MODAL_PROXY_TOKEN_ID: ${{ secrets.MODAL_PROXY_TOKEN_ID }}
+          MODAL_PROXY_TOKEN_SECRET: ${{ secrets.MODAL_PROXY_TOKEN_SECRET }}
+        run: |
+          test -n "$MODAL_RESEARCH_URL" || { echo "Set the MODAL_RESEARCH_URL repository variable after deploying Modal."; exit 1; }
+          test -n "$MODAL_PROXY_TOKEN_ID" || { echo "Set the MODAL_PROXY_TOKEN_ID repository secret."; exit 1; }
+          test -n "$MODAL_PROXY_TOKEN_SECRET" || { echo "Set the MODAL_PROXY_TOKEN_SECRET repository secret."; exit 1; }
+      - name: Create or update Modal proxy-token secrets
+        env:
+          MODAL_PROXY_TOKEN_ID: ${{ secrets.MODAL_PROXY_TOKEN_ID }}
+          MODAL_PROXY_TOKEN_SECRET: ${{ secrets.MODAL_PROXY_TOKEN_SECRET }}
+        run: |
+          for secret_name in modal-proxy-token-id modal-proxy-token-secret; do
+            gcloud secrets describe "$secret_name" --project="$PROJECT_ID" >/dev/null 2>&1 || \
+              gcloud secrets create "$secret_name" --replication-policy=automatic --project="$PROJECT_ID"
+          done
+          printf '%s' "$MODAL_PROXY_TOKEN_ID" | gcloud secrets versions add modal-proxy-token-id --data-file=- --project="$PROJECT_ID"
+          printf '%s' "$MODAL_PROXY_TOKEN_SECRET" | gcloud secrets versions add modal-proxy-token-secret --data-file=- --project="$PROJECT_ID"
+      - name: Grant Cloud Run runtime access to proxy-token secrets
+        run: |
+          gcloud secrets add-iam-policy-binding modal-proxy-token-id --member="serviceAccount:$RUNTIME_SERVICE_ACCOUNT" --role=roles/secretmanager.secretAccessor --project="$PROJECT_ID"
+          gcloud secrets add-iam-policy-binding modal-proxy-token-secret --member="serviceAccount:$RUNTIME_SERVICE_ACCOUNT" --role=roles/secretmanager.secretAccessor --project="$PROJECT_ID"
       - name: Deploy private Cloud Run API
+        env:
+          MODAL_RESEARCH_URL: ${{ vars.MODAL_RESEARCH_URL }}
         run: |
           gcloud run deploy "$SERVICE_NAME" \
             --source=. \
@@ -40,5 +66,6 @@ jobs:
             --max=3 \
             --timeout=900 \
             --concurrency=1 \
-            --set-env-vars=RESEARCH_EXECUTION_BACKEND=modal,RESEARCH_STORAGE_BACKEND=firestore,GOOGLE_CLOUD_PROJECT=pioneering-axe-233302,MODAL_RESEARCH_TIMEOUT_SECONDS=900,FRONTEND_ORIGINS=http://localhost:5173
+            --set-env-vars="RESEARCH_EXECUTION_BACKEND=modal,RESEARCH_STORAGE_BACKEND=firestore,GOOGLE_CLOUD_PROJECT=pioneering-axe-233302,MODAL_RESEARCH_TIMEOUT_SECONDS=900,MODAL_RESEARCH_URL=$MODAL_RESEARCH_URL,FRONTEND_ORIGINS=http://localhost:5173" \
+            --set-secrets=MODAL_PROXY_TOKEN_ID=modal-proxy-token-id:latest,MODAL_PROXY_TOKEN_SECRET=modal-proxy-token-secret:latest
           gcloud run services describe "$SERVICE_NAME" --project="$PROJECT_ID" --region="$REGION" --format='value(status.url)'
