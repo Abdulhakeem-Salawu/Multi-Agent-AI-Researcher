@@ -26,3 +26,13 @@ def test_default_dependencies_accept_an_injected_chat_model(tmp_path: Path, monk
     assert dependencies.llm is chat_model
     assert dependencies.llm_model == "Qwen/Qwen3-1.7B"
     assert dependencies.store is not None
+
+
+def test_default_dependencies_can_disable_local_report_storage():
+    dependencies = build_default_dependencies(
+        search_provider=StaticSearchProvider([]),
+        llm=FakeChatModel(),
+        store_results=False,
+    )
+
+    assert dependencies.store is None
