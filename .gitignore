@@ -16,3 +16,9 @@ evaluation/runs/
 external/BrowseComp-Plus/
 *.sqlite3-shm
 *.sqlite3-wal
+
+# Vue frontend build outputs and local configuration
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
+frontend/.env.*.local
