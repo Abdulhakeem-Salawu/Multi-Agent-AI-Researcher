@@ -23,6 +23,9 @@ from research_observability.instrumentation import (
 )
 from research_observability.tracing import instrument_node
 
+from research_agent import dependencies as agent_dependencies
+from research_agent import graph as agent_graph
+
 
 class FakeJudge:
     model = "offline-test-judge"
@@ -307,8 +310,8 @@ def test_external_benchmark_task_is_a_parent_trace_for_graph_and_evaluator(
         max_research_rounds=0,
         retrieval_mode="hybrid",
     )
-    monkeypatch.setattr(runner, "build_default_dependencies", lambda **_: dependencies)
-    monkeypatch.setattr(runner, "build_research_graph", lambda _: FakeGraph())
+    monkeypatch.setattr(agent_dependencies, "build_default_dependencies", lambda **_: dependencies)
+    monkeypatch.setattr(agent_graph, "build_research_graph", lambda _: FakeGraph())
     monkeypatch.setattr(
         runner,
         "write_run_summary",
