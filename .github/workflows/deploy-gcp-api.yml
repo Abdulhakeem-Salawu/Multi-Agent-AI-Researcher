@@ -1,0 +1,56 @@
+name: Deploy GCP research API
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feature/langgraph-foundation"]
+    paths:
+      - "research_agent/**"
+      - "research_core/**"
+      - "research_observability/**"
+      - "pyproject.toml"
+      - "requirements.txt"
+      - "Procfile"
+      - ".python-version"
+      - ".gcloudignore"
+      - ".github/workflows/deploy-gcp-api.yml"
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  PROJECT_ID: pioneering-axe-233302
+  REGION: us-central1
+  SERVICE_NAME: multi-agent-ai-researcher-api
+  RUNTIME_SERVICE_ACCOUNT: research-api-runtime@pioneering-axe-233302.iam.gserviceaccount.com
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - id: auth
+        name: Authenticate to Google Cloud with Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/676702284459/locations/global/workloadIdentityPools/github-actions/providers/github-provider
+          service_account: research-api-deployer@pioneering-axe-233302.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Deploy private Cloud Run API
+        run: |
+          gcloud run deploy "$SERVICE_NAME" \
+            --source=. \
+            --project="$PROJECT_ID" \
+            --region="$REGION" \
+            --platform=managed \
+            --service-account="$RUNTIME_SERVICE_ACCOUNT" \
+            --no-allow-unauthenticated \
+            --cpu=1 \
+            --memory=1Gi \
+            --min=0 \
+            --max=3 \
+            --timeout=900 \
+            --concurrency=1 \
+            --set-env-vars=RESEARCH_EXECUTION_BACKEND=modal,RESEARCH_STORAGE_BACKEND=firestore,GOOGLE_CLOUD_PROJECT=pioneering-axe-233302,MODAL_RESEARCH_TIMEOUT_SECONDS=900,FRONTEND_ORIGINS=http://localhost:5173
+          gcloud run services describe "$SERVICE_NAME" --project="$PROJECT_ID" --region="$REGION" --format='value(status.url)'
