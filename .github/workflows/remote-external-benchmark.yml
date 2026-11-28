@@ -95,8 +95,8 @@ jobs:
       LANGFUSE_TRACE_CONTENT: ${{ vars.LANGFUSE_TRACE_CONTENT || 'true' }}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${{ vars.OTEL_EXPORTER_OTLP_ENDPOINT }}
       DATASET_ID: ${{ inputs.dataset_id || 'frames' }}
-      STAGE: ${{ inputs.stage || 'run' }}
-      LIMIT: ${{ inputs.limit || 1 }}
+      STAGE: ${{ inputs.stage || 'prepare' }}
+      LIMIT: ${{ inputs.limit || 3 }}
       OFFSET: ${{ inputs.offset || 0 }}
       LANGUAGE_FILTER: ${{ inputs.language || '' }}
       INCLUDE_NONCOMMERCIAL: ${{ inputs.include_noncommercial || false }}
