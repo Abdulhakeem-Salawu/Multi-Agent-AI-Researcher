@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import base64
+import json
 import os
 import sys
+import time
 from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 from unittest.mock import patch
 
 from research_core.schemas import SearchHit
@@ -22,6 +28,13 @@ SMOKE_SEARCH_QUERY = "Synthetic search query for Langfuse telemetry verification
 SMOKE_SOURCE_TEXT = (
     "Synthetic source passage used only to verify that retrieved evidence appears in Langfuse."
 )
+
+SCORE_POLL_INTERVAL_SECONDS = 10
+SCORE_VISIBILITY_TIMEOUT_SECONDS = 180
+EXPECTED_SMOKE_SCORES = {
+    "github_actions.langfuse_smoke.pipeline.synthetic_llm_completed",
+    "github_actions.langfuse_smoke.pipeline.synthetic_search_returned_results",
+}
 
 
 class _SmokeLLM:
@@ -44,6 +57,80 @@ class _SmokeSearch:
             )
         ][:max_results]
 
+
+
+
+def _fetch_trace_scores(
+    base_url: str,
+    public_key: str,
+    secret_key: str,
+    trace_id: str,
+) -> list[dict[str, Any]]:
+    token = base64.b64encode(f"{public_key}:{secret_key}".encode()).decode("ascii")
+    params = urlencode({"traceId": trace_id, "fields": "details,subject", "limit": "100"})
+    request = Request(
+        f"{base_url.rstrip('/')}/api/public/v3/scores?{params}",
+        headers={"Authorization": f"Basic {token}", "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        raise RuntimeError(f"Langfuse Scores API returned HTTP {exc.code}.") from exc
+    except (URLError, TimeoutError) as exc:
+        raise RuntimeError("Could not reach the Langfuse Scores API.") from exc
+
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise TypeError("Langfuse Scores API returned an unexpected response.")
+    return [row for row in payload["data"] if isinstance(row, dict)]
+
+
+def _wait_for_trace_scores(
+    base_url: str,
+    public_key: str,
+    secret_key: str,
+    trace_id: str,
+) -> list[dict[str, Any]]:
+    deadline = time.monotonic() + SCORE_VISIBILITY_TIMEOUT_SECONDS
+    attempt = 0
+    while True:
+        attempt += 1
+        rows = _fetch_trace_scores(base_url, public_key, secret_key, trace_id)
+        matching = {
+            str(row.get("name")): row
+            for row in rows
+            if str(row.get("name")) in EXPECTED_SMOKE_SCORES
+        }
+        if EXPECTED_SMOKE_SCORES.issubset(matching):
+            for name, row in matching.items():
+                subject = row.get("subject")
+                if not isinstance(subject, dict):
+                    raise RuntimeError(f"Langfuse score {name} has no subject details.")
+                if subject.get("kind") != "trace" or str(subject.get("id")) != trace_id:
+                    raise RuntimeError(f"Langfuse score {name} is not attached to the expected trace.")
+                if row.get("dataType") != "BOOLEAN" or row.get("value") is not True:
+                    raise RuntimeError(f"Langfuse score {name} has an unexpected type or value.")
+            print(
+                "LANGFUSE_TRACE_SCORES_VERIFIED "
+                + json.dumps(
+                    {
+                        "trace_id": trace_id,
+                        "score_names": sorted(matching),
+                        "score_count": len(matching),
+                        "attempts": attempt,
+                    }
+                )
+            )
+            return [matching[name] for name in sorted(matching)]
+
+        if time.monotonic() >= deadline:
+            missing = sorted(EXPECTED_SMOKE_SCORES - set(matching))
+            raise TimeoutError(
+                "Langfuse did not expose all synthetic trace scores before the deadline; "
+                f"missing {len(missing)} expected scores."
+            )
+        time.sleep(SCORE_POLL_INTERVAL_SECONDS)
 
 def run_smoke_test(client: Any | None = None) -> None:
     missing = [name for name in REQUIRED_ENV_VARS if not os.getenv(name)]
@@ -86,6 +173,9 @@ def run_smoke_test(client: Any | None = None) -> None:
             metadata=metadata,
             input={"synthetic_question": SMOKE_QUESTION},
         ) as root_span:
+            trace_id = client.get_current_trace_id()
+            if not trace_id:
+                raise RuntimeError("Langfuse did not expose the active smoke-test trace ID.")
             answer = InstrumentedChatModel(
                 _SmokeLLM(),
                 model_name="langfuse-content-capture-smoke-model",
@@ -143,6 +233,13 @@ def run_smoke_test(client: Any | None = None) -> None:
                 )
 
         flush_telemetry()
+
+    _wait_for_trace_scores(
+        os.getenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com").rstrip("/"),
+        os.environ["LANGFUSE_PUBLIC_KEY"].strip(),
+        os.environ["LANGFUSE_SECRET_KEY"].strip(),
+        trace_id,
+    )
 
     mode = "full synthetic inputs/outputs" if content_capture else "metadata-only (explicit opt-out)"
     print(
