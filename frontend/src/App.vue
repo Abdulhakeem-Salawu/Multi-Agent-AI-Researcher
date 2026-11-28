@@ -1,0 +1,457 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from "vue";
+import { getHealth, runResearch } from "./api/research";
+import type { ClaimVerification, ResearchReport } from "./types/research";
+
+type ApiStatus = "checking" | "online" | "offline";
+
+const question = ref("");
+const report = ref<ResearchReport | null>(null);
+const isRunning = ref(false);
+const errorMessage = ref("");
+const apiStatus = ref<ApiStatus>("checking");
+
+const canSubmit = computed(() => question.value.trim().length >= 8 && !isRunning.value);
+const supportedCount = computed(
+  () => report.value?.claim_verifications.filter((claim) => claim.status === "supported").length ?? 0,
+);
+const unresolvedCount = computed(
+  () =>
+    report.value?.claim_verifications.filter(
+      (claim) => claim.status === "uncertain" || claim.status === "insufficient_evidence",
+    ).length ?? 0,
+);
+
+onMounted(async () => {
+  try {
+    await getHealth();
+    apiStatus.value = "online";
+  } catch {
+    apiStatus.value = "offline";
+  }
+});
+
+async function submitResearch(): Promise<void> {
+  const submittedQuestion = question.value.trim();
+  if (submittedQuestion.length < 8 || isRunning.value) return;
+
+  errorMessage.value = "";
+  report.value = null;
+  isRunning.value = true;
+
+  try {
+    report.value = await runResearch(submittedQuestion);
+    apiStatus.value = "online";
+  } catch (error) {
+    errorMessage.value =
+      error instanceof Error ? error.message : "An unexpected error occurred while running research.";
+    apiStatus.value = "offline";
+  } finally {
+    isRunning.value = false;
+  }
+}
+
+function startNewResearch(): void {
+  report.value = null;
+  errorMessage.value = "";
+  question.value = "";
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function statusLabel(status: ClaimVerification["status"]): string {
+  const labels: Record<ClaimVerification["status"], string> = {
+    supported: "Supported",
+    contradicted: "Contradicted",
+    insufficient_evidence: "Insufficient evidence",
+    uncertain: "Uncertain",
+  };
+  return labels[status];
+}
+
+function formatPercent(value: number): string {
+  return String(Math.round(value * 100)) + "%";
+}
+
+function formatReviewScore(value: number | null): string {
+  return value === null ? "Not scored" : value.toFixed(1) + " / 5";
+}
+
+function formatDate(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? value
+    : new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }).format(date);
+}
+</script>
+
+<template>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#" aria-label="Researcher workspace home" @click.prevent="startNewResearch">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 36 36" fill="none">
+            <path d="M18 4.5 30 11.25v13.5L18 31.5 6 24.75v-13.5L18 4.5Z" stroke="currentColor" stroke-width="1.7"/>
+            <path d="m12 20.5 4.2-9 7.8 13.4M10 23h16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+            <circle cx="18" cy="18" r="2.2" fill="currentColor"/>
+          </svg>
+        </span>
+        <span class="brand-copy">
+          <strong>researcher</strong>
+          <small>INTELLIGENCE WORKSPACE</small>
+        </span>
+      </a>
+
+      <div class="sidebar-label">WORKSPACE</div>
+      <button class="nav-item active" type="button">
+        <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <rect x="3" y="3" width="14" height="14" rx="3" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M6.5 7h7M6.5 10h7M6.5 13h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+        <span>Research workspace</span>
+      </button>
+      <div class="nav-item nav-muted" aria-disabled="true">
+        <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M4 5.5h12M4 10h12M4 14.5h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="2.7" cy="5.5" r=".7" fill="currentColor"/>
+          <circle cx="2.7" cy="10" r=".7" fill="currentColor"/>
+          <circle cx="2.7" cy="14.5" r=".7" fill="currentColor"/>
+        </svg>
+        <span>Run history</span>
+        <span class="soon-tag">SOON</span>
+      </div>
+
+      <div class="sidebar-bottom">
+        <div class="engine-card">
+          <div class="engine-topline">
+            <span class="engine-dot"></span>
+            <span>RESEARCH ENGINE</span>
+          </div>
+          <strong>Multi-agent orchestration</strong>
+          <p>LangGraph · Evidence verification · Citation review</p>
+        </div>
+        <div class="api-status">
+          <span class="status-dot" :class="apiStatus"></span>
+          <span v-if="apiStatus === 'checking'">Checking API connection</span>
+          <span v-else-if="apiStatus === 'online'">API connected</span>
+          <span v-else>API unavailable</span>
+        </div>
+        <div class="sidebar-footer">BUILT FOR EVIDENCE, NOT GUESSWORK</div>
+      </div>
+    </aside>
+
+    <main class="main-panel">
+      <header class="topbar">
+        <div class="breadcrumb">
+          <span>Workspace</span>
+          <span class="breadcrumb-divider">/</span>
+          <strong>New research</strong>
+        </div>
+        <div class="topbar-right">
+          <span class="runtime-chip"><span class="runtime-chip-dot"></span> Research environment</span>
+          <span class="avatar">AI</span>
+        </div>
+      </header>
+
+      <div class="page-content">
+        <section class="intro-section">
+          <div class="eyebrow"><span class="eyebrow-line"></span> EVIDENCE-GROUNDED INTELLIGENCE</div>
+          <h1>Research beyond<br /><span>the first answer.</span></h1>
+          <p class="intro-copy">
+            Ask a complex question. Specialist agents investigate in parallel, examine the evidence,
+            and bring their findings together in one traceable report.
+          </p>
+        </section>
+
+        <section class="composer-card" aria-labelledby="composer-title">
+          <div class="composer-heading">
+            <div>
+              <div class="section-kicker">START AN INVESTIGATION</div>
+              <h2 id="composer-title">What would you like to understand?</h2>
+            </div>
+            <span class="privacy-note">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 1.7 13 3.5v3.7c0 3.1-2.1 5.3-5 7.1-2.9-1.8-5-4-5-7.1V3.5l5-1.8Z" stroke="currentColor" stroke-width="1.2"/>
+                <path d="m5.8 7.8 1.4 1.4 3-3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              Evidence-led workflow
+            </span>
+          </div>
+
+          <form @submit.prevent="submitResearch">
+            <label class="sr-only" for="research-question">Research question</label>
+            <textarea
+              id="research-question"
+              v-model="question"
+              rows="4"
+              maxlength="2000"
+              :disabled="isRunning"
+              placeholder="For example: How are multi-agent AI systems being evaluated for factual reliability, and which verification methods show the strongest evidence?"
+            ></textarea>
+            <div class="composer-footer">
+              <span class="input-hint">
+                <span class="hint-icon">↳</span>
+                Be specific. Include a timeframe, comparison, or scope where useful.
+              </span>
+              <div class="submit-area">
+                <span class="char-count">{{ question.trim().length }} / 2,000</span>
+                <button class="primary-button" type="submit" :disabled="!canSubmit">
+                  <span v-if="isRunning" class="button-spinner"></span>
+                  <svg v-else viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                    <path d="M3 9h11M9 4l5 5-5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                  {{ isRunning ? "Researching…" : "Start research" }}
+                </button>
+              </div>
+            </div>
+          </form>
+          <p v-if="question.trim().length > 0 && question.trim().length < 8" class="validation-hint">
+            Enter at least 8 characters to start research.
+          </p>
+        </section>
+
+        <section v-if="isRunning" class="running-card" aria-live="polite">
+          <div class="running-indicator"><span></span><span></span><span></span></div>
+          <div>
+            <strong>Your research is underway</strong>
+            <p>The API is running the research graph. The report will appear here when the run completes.</p>
+          </div>
+        </section>
+
+        <section v-if="errorMessage" class="error-card" role="alert">
+          <span class="error-icon">!</span>
+          <div>
+            <strong>We couldn't complete the research run</strong>
+            <p>{{ errorMessage }}</p>
+          </div>
+          <button class="text-button" type="button" @click="submitResearch">Try again</button>
+        </section>
+
+        <section v-if="report" class="report-section" aria-labelledby="report-title">
+          <div class="report-heading">
+            <div>
+              <div class="section-kicker">INVESTIGATION COMPLETE</div>
+              <h2 id="report-title">Research report</h2>
+              <p class="report-meta">
+                <span v-if="report.run_id !== null">Run #{{ report.run_id }}</span>
+                <span v-if="report.run_id !== null" class="meta-separator">·</span>
+                {{ formatDate(report.created_at) }}
+              </p>
+            </div>
+            <button class="secondary-button" type="button" @click="startNewResearch">
+              <span>＋</span> New investigation
+            </button>
+          </div>
+
+          <div class="stat-grid">
+            <article class="stat-card">
+              <span class="stat-label">SOURCES REVIEWED</span>
+              <strong>{{ report.sources.length }}</strong>
+              <span class="stat-foot">Retrieved evidence sources</span>
+            </article>
+            <article class="stat-card">
+              <span class="stat-label">CLAIMS SUPPORTED</span>
+              <strong>{{ supportedCount }}</strong>
+              <span class="stat-foot">Of {{ report.claim_verifications.length }} verified claims</span>
+            </article>
+            <article class="stat-card">
+              <span class="stat-label">NEED MORE EVIDENCE</span>
+              <strong>{{ unresolvedCount }}</strong>
+              <span class="stat-foot">Uncertain or insufficient evidence</span>
+            </article>
+            <article class="stat-card">
+              <span class="stat-label">RESEARCH ROUNDS</span>
+              <strong>{{ report.research_rounds }}</strong>
+              <span class="stat-foot">Targeted follow-up cycles</span>
+            </article>
+          </div>
+
+          <div class="report-layout">
+            <div class="report-main-column">
+              <article class="content-card answer-card">
+                <div class="card-title-row">
+                  <div>
+                    <div class="section-kicker">SYNTHESISED FINDINGS</div>
+                    <h3>Research summary</h3>
+                  </div>
+                  <span class="report-mark">REPORT</span>
+                </div>
+                <div class="question-echo">{{ report.question }}</div>
+                <div class="answer-text">{{ report.answer }}</div>
+              </article>
+
+              <article class="content-card verification-card">
+                <div class="card-title-row">
+                  <div>
+                    <div class="section-kicker">CLAIM-LEVEL REVIEW</div>
+                    <h3>Evidence verification</h3>
+                  </div>
+                  <span class="count-pill">{{ report.claim_verifications.length }} claims</span>
+                </div>
+
+                <div v-if="report.claim_verifications.length === 0" class="empty-inline">
+                  No atomic claim-verification records were returned for this report.
+                </div>
+                <div v-else class="claim-list">
+                  <div v-for="claim in report.claim_verifications" :key="claim.claim_id" class="claim-item">
+                    <div class="claim-topline">
+                      <span class="claim-id">{{ claim.claim_id }}</span>
+                      <span class="claim-status" :class="claim.status">{{ statusLabel(claim.status) }}</span>
+                    </div>
+                    <p class="claim-text">{{ claim.claim }}</p>
+                    <div class="claim-confidence">
+                      <span>Verifier confidence</span>
+                      <strong>{{ formatPercent(claim.confidence) }}</strong>
+                    </div>
+                    <div class="confidence-track">
+                      <span :style="{ width: formatPercent(claim.confidence) }"></span>
+                    </div>
+                    <p v-if="claim.reasoning" class="claim-reasoning">{{ claim.reasoning }}</p>
+                    <div v-if="claim.supporting_evidence.length" class="evidence-snippets">
+                      <div class="evidence-label positive">SUPPORTING EVIDENCE</div>
+                      <blockquote v-for="(evidence, index) in claim.supporting_evidence" :key="'s-' + claim.claim_id + '-' + index">
+                        “{{ evidence.quote }}”
+                        <small>{{ evidence.source_id }}<span v-if="evidence.explanation"> · {{ evidence.explanation }}</span></small>
+                      </blockquote>
+                    </div>
+                    <div v-if="claim.contradicting_evidence.length" class="evidence-snippets">
+                      <div class="evidence-label negative">CONTRADICTING EVIDENCE</div>
+                      <blockquote v-for="(evidence, index) in claim.contradicting_evidence" :key="'c-' + claim.claim_id + '-' + index">
+                        “{{ evidence.quote }}”
+                        <small>{{ evidence.source_id }}<span v-if="evidence.explanation"> · {{ evidence.explanation }}</span></small>
+                      </blockquote>
+                    </div>
+                    <p v-if="claim.span_warnings.length" class="claim-warning">
+                      {{ claim.span_warnings.join(" ") }}
+                    </p>
+                  </div>
+                </div>
+              </article>
+            </div>
+
+            <div class="report-side-column">
+              <article class="content-card review-card">
+                <div class="section-kicker">REPORT REVIEWER</div>
+                <h3>Quality assessment</h3>
+                <div class="review-status" :class="report.report_review.status">
+                  <span class="status-ring"></span>
+                  {{ report.report_review.status === "reviewed" ? "Review completed" : report.report_review.status === "failed" ? "Review failed" : "Review not run" }}
+                </div>
+                <div v-if="report.report_review.status === 'reviewed'" class="review-score">
+                  <strong>{{ formatReviewScore(report.report_review.overall_score) }}</strong>
+                  <span>Overall review score</span>
+                </div>
+                <div class="review-metrics">
+                  <div>
+                    <span>Completeness</span>
+                    <strong>{{ formatReviewScore(report.report_review.completeness_score) }}</strong>
+                  </div>
+                  <div>
+                    <span>Analytical depth</span>
+                    <strong>{{ formatReviewScore(report.report_review.analytical_depth_score) }}</strong>
+                  </div>
+                  <div>
+                    <span>Citation quality</span>
+                    <strong>{{ formatReviewScore(report.report_review.citation_quality_score) }}</strong>
+                  </div>
+                </div>
+                <div v-if="report.report_review.ready_for_publication !== null" class="publication-state" :class="{ ready: report.report_review.ready_for_publication }">
+                  <span>{{ report.report_review.ready_for_publication ? "✓" : "!" }}</span>
+                  {{ report.report_review.ready_for_publication ? "Marked ready for publication" : "Not marked ready for publication" }}
+                </div>
+                <p v-if="report.report_review.rationale" class="review-rationale">{{ report.report_review.rationale }}</p>
+                <div v-if="report.report_review.issues.length" class="review-list">
+                  <strong>Issues to consider</strong>
+                  <ul><li v-for="(issue, index) in report.report_review.issues" :key="index">{{ issue }}</li></ul>
+                </div>
+                <div v-if="report.report_review.strengths.length" class="review-list strengths">
+                  <strong>Strengths</strong>
+                  <ul><li v-for="(strength, index) in report.report_review.strengths" :key="index">{{ strength }}</li></ul>
+                </div>
+              </article>
+
+              <article class="content-card sources-card">
+                <div class="card-title-row">
+                  <div>
+                    <div class="section-kicker">RETRIEVED MATERIAL</div>
+                    <h3>Sources</h3>
+                  </div>
+                  <span class="count-pill">{{ report.sources.length }}</span>
+                </div>
+                <div v-if="report.sources.length === 0" class="empty-inline">No sources were returned.</div>
+                <a
+                  v-for="source in report.sources"
+                  :key="source.id"
+                  class="source-item"
+                  :href="source.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <div class="source-heading">
+                    <span class="source-id">{{ source.id }}</span>
+                    <span v-if="source.published_date" class="source-date">{{ source.published_date }}</span>
+                  </div>
+                  <strong>{{ source.title }}</strong>
+                  <p>{{ source.retrieved_excerpt || "No excerpt was returned for this source." }}</p>
+                  <span class="source-link">Open source <span>↗</span></span>
+                </a>
+              </article>
+
+              <article v-if="report.query_plan.length" class="content-card plan-card">
+                <div class="section-kicker">RESEARCH PLAN</div>
+                <h3>Search directions</h3>
+                <ol>
+                  <li v-for="(query, index) in report.query_plan" :key="index">{{ query }}</li>
+                </ol>
+              </article>
+            </div>
+          </div>
+
+          <article v-if="report.limitations.length" class="limitations-card">
+            <div class="limitations-icon">i</div>
+            <div>
+              <strong>Limitations and caveats</strong>
+              <ul><li v-for="(limitation, index) in report.limitations" :key="index">{{ limitation }}</li></ul>
+            </div>
+          </article>
+          <div class="report-disclaimer">
+            Verification statuses, confidence values, and reviewer scores are model assessments.
+            They are not calibrated probabilities or guarantees of factual correctness.
+          </div>
+        </section>
+
+        <section v-else-if="!isRunning && !errorMessage" class="empty-state">
+          <div class="empty-illustration" aria-hidden="true">
+            <div class="orbit orbit-one"></div>
+            <div class="orbit orbit-two"></div>
+            <div class="orbit-core">
+              <svg viewBox="0 0 40 40" fill="none">
+                <circle cx="20" cy="20" r="12" stroke="currentColor" stroke-width="1.5"/>
+                <path d="M20 3v7M20 30v7M3 20h7M30 20h7M8 8l5 5m14 14 5 5m0-24-5 5M13 27l-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                <circle cx="20" cy="20" r="3" fill="currentColor"/>
+              </svg>
+            </div>
+          </div>
+          <div class="section-kicker">A BETTER WAY TO INVESTIGATE</div>
+          <h2>From open question to<br />auditable evidence.</h2>
+          <p>
+            Your report will bring together the research plan, retrieved sources,
+            claim-level checks, and reviewer assessment in one place.
+          </p>
+          <div class="capability-row">
+            <span><i class="cap-dot"></i> Parallel research</span>
+            <span><i class="cap-dot"></i> Source traceability</span>
+            <span><i class="cap-dot"></i> Claim verification</span>
+          </div>
+        </section>
+
+        <footer class="page-footer">
+          <span>Multi-Agent AI Researcher</span>
+          <span>Built around evidence traceability</span>
+        </footer>
+      </div>
+    </main>
+  </div>
+</template>
