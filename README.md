@@ -72,7 +72,7 @@ npm run dev
 
 Open http://localhost:5173. The frontend reads `VITE_API_BASE_URL` (default `http://localhost:8000`). The backend allows the two local Vite origins by default; configure `FRONTEND_ORIGINS` as an exact comma-separated list for deployment. See [frontend/README.md](frontend/README.md).
 
-The API currently runs each research request synchronously. The initial UI shows request-level loading rather than simulated agent progress. Streaming node updates and persistent run history are follow-on API/UI work.
+The API can execute the graph locally for development or proxy research requests to a dedicated Modal GPU service. Set `RESEARCH_EXECUTION_BACKEND=modal` on the GCP API and provide `MODAL_RESEARCH_URL`, `MODAL_PROXY_TOKEN_ID` and `MODAL_PROXY_TOKEN_SECRET` through Secret Manager. GCP stores the returned report in its configured run store; Modal does not rely on an ephemeral local SQLite database. The request/response API is synchronous in this milestone; asynchronous jobs and streaming progress are a later milestone.
 
 ## Quick start
 
@@ -118,6 +118,26 @@ The API also exposes `GET /health` and `GET /runs/{run_id}`.
 - **No verifier model:** claims remain `uncertain`; the system does not present lexical overlap as verification. Report review is marked `not_run`.
 
 The confidence values and review scores are model assessments, not calibrated probabilities or guarantees. They must be evaluated against human-labelled examples before they are used as quality thresholds.
+
+## Modal GPU research service and GCP API
+
+The interactive research service is separate from the external benchmark runner. It hosts the existing LangGraph workflow and the Hugging Face `Qwen/Qwen3-1.7B` model on a Modal L4 GPU. Deploy it from the repository root after configuring Modal CLI access and the local environment:
+
+```bash
+pip install -e '.[cloud,observability]'
+# Set TAVILY_KEY (or TAVILY_API_KEY), HF_TOKEN if needed, and Langfuse/OTel settings.
+modal deploy deployment/modal_research_app.py
+```
+
+The deployment creates the Modal app `multi-agent-ai-researcher` and private ASGI web function `research_api`. It requires Modal proxy authentication. Create a dedicated proxy token (not a Modal API/service-user token):
+
+```bash
+modal workspace proxy-tokens create --name gcp-multi-agent-researcher
+```
+
+Save the displayed proxy token ID and secret once. In GCP Secret Manager, create secrets named `modal-proxy-token-id` and `modal-proxy-token-secret`. Map them into the Cloud Run backend as `MODAL_PROXY_TOKEN_ID` and `MODAL_PROXY_TOKEN_SECRET`. Set `MODAL_RESEARCH_URL` to the deployed Modal function URL, `RESEARCH_EXECUTION_BACKEND=modal`, and configure `RESEARCH_DB_PATH` to the chosen durable run store. The API client uses the documented `Modal-Key` and `Modal-Secret` headers and validates every returned report against the shared Pydantic schema.
+
+The Modal runtime receives Tavily, Hugging Face, Langfuse and OpenTelemetry configuration as a Modal Secret created from the deployment environment. Do not put proxy tokens, Hugging Face tokens or Tavily credentials in Vue/Netlify variables. Modal's proxy token is distinct from `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET`, which authenticate deployment tooling. See [deployment/README.md](deployment/README.md) for the full setup and security notes.
 
 ## Observability
 
