@@ -6,9 +6,9 @@ import os
 import sys
 import time
 from typing import Any
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from unittest.mock import patch
 from urllib.request import Request, urlopen
 
 from research_core.schemas import SearchHit
