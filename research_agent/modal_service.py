@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
@@ -28,10 +28,16 @@ def create_modal_research_api(
     model_id: str,
 ) -> FastAPI:
     """Create the HTTP surface served by Modal; the graph/model are container-scoped."""
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        flush_telemetry()
+
     api = FastAPI(
         title="Multi-Agent AI Researcher - Modal runtime",
         version="0.1.0",
         description="Private GPU-backed research execution API.",
+        lifespan=lifespan,
     )
 
     @api.get("/health")
@@ -78,9 +84,5 @@ def create_modal_research_api(
                 status_code=502,
                 detail=f"Research workflow failed: {type(exc).__name__}.",
             ) from exc
-
-    @api.on_event("shutdown")
-    def shutdown() -> None:
-        flush_telemetry()
 
     return api
