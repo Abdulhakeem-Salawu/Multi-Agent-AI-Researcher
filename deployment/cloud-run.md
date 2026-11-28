@@ -34,67 +34,22 @@ The GitHub Actions Workload Identity pool and provider have already been created
 - Provider is restricted to repository `Abdulhakeem-Salawu/Multi-Agent-AI-Researcher` and branch `feature/langgraph-foundation`.
 - Provider resource: `projects/676702284459/locations/global/workloadIdentityPools/github-actions/providers/github-provider`
 
-The GCP execution connection does not permit creating service accounts through its command runner, so create these two dedicated accounts once in Cloud Shell (or the IAM console):
+The GCP execution connection does not permit creating service accounts through its command runner. The WIF pool/provider are already created. From the repository root in Google Cloud Shell, run the bootstrap script once:
 
 ```bash
-gcloud iam service-accounts create research-api-deployer \
-  --display-name="GitHub Actions deployer for Multi-Agent AI Researcher" \
-  --project=pioneering-axe-233302
-
-gcloud iam service-accounts create research-api-runtime \
-  --display-name="Multi-Agent AI Researcher Cloud Run runtime" \
-  --project=pioneering-axe-233302
+bash deployment/bootstrap_gcp_iam.sh
 ```
 
-Grant the deployer the required build/deploy/secret-management roles:
-
-```bash
-for role in roles/run.admin roles/cloudbuild.builds.editor roles/artifactregistry.writer roles/serviceusage.serviceUsageConsumer roles/secretmanager.admin; do
-  gcloud projects add-iam-policy-binding pioneering-axe-233302 \
-    --member="serviceAccount:research-api-deployer@pioneering-axe-233302.iam.gserviceaccount.com" \
-    --role="$role"
-done
-
-gcloud iam service-accounts add-iam-policy-binding \
-  research-api-runtime@pioneering-axe-233302.iam.gserviceaccount.com \
-  --project=pioneering-axe-233302 \
-  --member="serviceAccount:research-api-deployer@pioneering-axe-233302.iam.gserviceaccount.com" \
-  --role=roles/iam.serviceAccountUser
-```
-
-Grant the runtime service account only the required runtime permissions:
-
-```bash
-for role in roles/datastore.user roles/logging.logWriter roles/monitoring.metricWriter; do
-  gcloud projects add-iam-policy-binding pioneering-axe-233302 \
-    --member="serviceAccount:research-api-runtime@pioneering-axe-233302.iam.gserviceaccount.com" \
-    --role="$role"
-done
-```
-
-Allow only this repository to impersonate the deployer identity:
-
-```bash
-gcloud iam service-accounts add-iam-policy-binding \
-  research-api-deployer@pioneering-axe-233302.iam.gserviceaccount.com \
-  --project=pioneering-axe-233302 \
-  --member="principalSet://iam.googleapis.com/projects/676702284459/locations/global/workloadIdentityPools/github-actions/attribute.repository/Abdulhakeem-Salawu/Multi-Agent-AI-Researcher" \
-  --role=roles/iam.workloadIdentityUser
-```
+It creates the dedicated deployer and runtime service accounts, grants least-purpose deployment/runtime roles, and binds the deployer to the branch-restricted GitHub Workload Identity provider. It does not create a database, VM, or Cloud Run service.
 
 ## One-time Modal-to-GCP connection
 
-After the Modal deployment workflow succeeds, create a dedicated Modal proxy token (not a Modal API token):
+The Modal research service is deployed at:
 
-```bash
-modal workspace proxy-tokens create --name gcp-multi-agent-researcher --json
-```
+`https://hakeemsalawu3--multi-agent-ai-researcher-research-api.us-east.modal.run`
 
-Copy its proxy-token ID and secret into GitHub repository Actions secrets:
+The **Deploy GCP research API** workflow creates a dedicated Modal proxy token on the first run using the existing GitHub Actions `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` credentials, stores the proxy token in GCP Secret Manager, grants the runtime service account access, and deploys the private Cloud Run API. It reuses the Secret Manager token on later runs. Do not print or commit the generated token.
 
-- `MODAL_PROXY_TOKEN_ID`
-- `MODAL_PROXY_TOKEN_SECRET`
+After running the IAM bootstrap script, open GitHub Actions and manually run **Deploy GCP research API**. The resulting Cloud Run service remains private (IAM-authenticated); do not enable unauthenticated access until a user-authentication/rate-limiting layer and the Netlify server-side proxy are in place.
 
-Set the repository Actions variable `MODAL_RESEARCH_URL` to the Modal `research_api` URL printed by the Modal deployment.
-
-Then run the GitHub Actions workflow **Deploy GCP research API** manually. It writes the proxy credentials into GCP Secret Manager and deploys the private Cloud Run service. Do not share the proxy-token secret in chat or commit it to the repository.
+If the Modal app or function is renamed, update `MODAL_RESEARCH_URL` in `.github/workflows/deploy-gcp-api.yml` before deploying.
