@@ -304,3 +304,10 @@ Pinned dataset downloads, local-only BrowseComp-Plus preparation and FTS5 indexi
 The repository includes a manually dispatched GitHub Actions workflow that runs external benchmark preparation and experiments inside Modal. Your `TAVILY_KEY` secret is recognized. Configure `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` GitHub secrets (separate from your local `modal setup`). The cloud workflow defaults to `Qwen/Qwen3-1.7B`, loaded directly from Hugging Face on a Modal L4 GPU and cached in a persistent Modal Volume. Your existing `TAVILY_KEY` GitHub secret is used without renaming; model endpoint secrets are not required for this setup.
 
 Large dataset and BrowseComp-Plus corpus downloads are made directly by Modal workers and saved to a persistent Modal Volume. They are not downloaded by your local computer or copied into GitHub. Retrieve only the small `summary.json` outputs unless you deliberately intend to transfer the corpus.
+
+
+### GCP persistence and cost-aware deployment
+
+The GCP backend uses the existing Firestore Native `(default)` database in `us-central1`, not Cloud SQL. This database was already present in project `pioneering-axe-233302` and is marked as the project's free-tier database. The API uses the `FirestoreResearchRunStore` when `RESEARCH_STORAGE_BACKEND=firestore`; local development keeps SQLite.
+
+Firestore Standard free quota currently includes 1 GiB stored data, 50,000 document reads/day, 20,000 writes/day, 20,000 deletes/day, and 10 GiB outbound transfer/month. This is a usage allowance, not a billing cap: usage beyond the allowance is billable when the project has billing enabled. Avoid enabling TTL, backups, PITR or restore features without checking their separate charges. Cloud Run is configured to scale to zero and the backend deployment is private by default. See [deployment/cloud-run.md](deployment/cloud-run.md).
