@@ -98,7 +98,7 @@ def create_app() -> FastAPI:
                     report_model = ResearchReport.model_validate(remote_report)
                     settings = ResearchSettings.from_environment()
                     report = report_model.model_dump(mode="json")
-                    report["run_id"] = build_run_store(settings.database_path).save(report_model)
+                    report["run_id"] = build_run_store(settings.database_path).save(report_model, owner_uid=(user or {}).get("uid"))
                 else:
                     graph = build_default_graph()
                     result = graph.invoke(
@@ -106,6 +106,12 @@ def create_app() -> FastAPI:
                         config={"configurable": {"thread_id": thread_id}},
                     )
                     report = result["report"]
+                    if user and report.get("run_id") is not None:
+                        store = build_run_store(ResearchSettings.from_environment().database_path)
+                        stored = store.get(report["run_id"])
+                        if stored is not None:
+                            report = stored
+
 
                 if hasattr(span, "update"):
                     span.update(
@@ -129,7 +135,7 @@ def create_app() -> FastAPI:
     @app.get("/runs/{run_id}")
     def get_run(run_id: int, user: dict | None = Depends(require_firebase_user)) -> dict:
         settings = ResearchSettings.from_environment()
-        report = build_run_store(settings.database_path).get(run_id)
+        report = build_run_store(settings.database_path).get(run_id, owner_uid=(user or {}).get("uid"))
         if report is None:
             raise HTTPException(status_code=404, detail="Research run not found.")
         return report
