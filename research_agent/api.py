@@ -135,7 +135,7 @@ def create_app() -> FastAPI:
             ) from exc
 
     @app.get("/runs/{run_id}")
-    def get_run(run_id: int, user: dict | None = Depends(require_authenticated_user)) -> dict:
+    def get_run(run_id: int, user: dict | None = _auth_dependency) -> dict:
         settings = ResearchSettings.from_environment()
         report = build_run_store(settings.database_path).get(run_id, owner_uid=(user or {}).get("uid"))
         if report is None:
