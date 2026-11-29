@@ -1,0 +1,22 @@
+serviceAccount: projects/pioneering-axe-233302/serviceAccounts/research-api-runtime@pioneering-axe-233302.iam.gserviceaccount.com
+timeout: 1200s
+options:
+  logging: CLOUD_LOGGING_ONLY
+steps:
+  - name: gcr.io/k8s-skaffold/pack
+    entrypoint: pack
+    args:
+      - build
+      - ${_IMAGE_URI}
+      - --builder
+      - gcr.io/buildpacks/builder:google-24
+      - --network
+      - cloudbuild
+      - --publish
+  - name: gcr.io/cloud-builders/docker
+    entrypoint: pack
+    args:
+      - pull
+      - ${_IMAGE_URI}
+images:
+  - ${_IMAGE_URI}
