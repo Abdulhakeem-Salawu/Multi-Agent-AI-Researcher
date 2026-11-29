@@ -4,6 +4,7 @@ set -euo pipefail
 PROJECT_ID="pioneering-axe-233302"
 PROJECT_NUMBER="676702284459"
 DEPLOY_SA="research-api-deployer@pioneering-axe-233302.iam.gserviceaccount.com"
+BUILD_SA="676702284459-compute@developer.gserviceaccount.com"
 RUNTIME_SA="research-api-runtime@pioneering-axe-233302.iam.gserviceaccount.com"
 WIF_MEMBER="principalSet://iam.googleapis.com/projects/676702284459/locations/global/workloadIdentityPools/github-actions/attribute.repository/Abdulhakeem-Salawu/Multi-Agent-AI-Researcher"
 
@@ -22,6 +23,7 @@ ensure_service_account "$RUNTIME_SA" "Multi-Agent AI Researcher Cloud Run runtim
 
 for role in \
   roles/run.admin \
+  roles/run.sourceDeveloper \
   roles/cloudbuild.builds.editor \
   roles/artifactregistry.writer \
   roles/serviceusage.serviceUsageConsumer \
@@ -37,6 +39,14 @@ gcloud iam service-accounts add-iam-policy-binding "$RUNTIME_SA" \
   --project="$PROJECT_ID" \
   --member="serviceAccount:$DEPLOY_SA" \
   --role=roles/iam.serviceAccountUser \
+  --quiet
+
+# Cloud Run source deployments use the project's Compute Engine default
+# service account as the Cloud Build identity unless explicitly configured.
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \\
+  --member="serviceAccount:$BUILD_SA" \\
+  --role=roles/run.builder \\
+  --condition=None \\
   --quiet
 
 for role in roles/datastore.user roles/logging.logWriter roles/monitoring.metricWriter; do
