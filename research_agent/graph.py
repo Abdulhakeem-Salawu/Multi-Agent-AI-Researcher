@@ -136,12 +136,21 @@ def _fallback_research_brief(question: str, max_queries: int) -> ResearchBrief:
             search_queries=[f"{question} limitations challenges counterevidence"],
         )
     )
-    facets = facets[:max(1, min(max_queries, 8))]
+    # Keep the complete research map even when the initial search budget is smaller.
+    # Unqueried facets remain visible to coverage evaluation and can be targeted by
+    # the knowledge-gap planner in a later research round.
+    facets = facets[:8]
+    query_budget = max(1, min(max_queries, 8))
+    budgeted_facets: list[ResearchFacet] = []
+    for index, facet in enumerate(facets):
+        budgeted_facets.append(
+            facet.model_copy(update={"search_queries": facet.search_queries if index < query_budget else []})
+        )
     return ResearchBrief(
         objective=question,
         scope="Answer the question directly and distinguish established findings from uncertainty.",
-        required_dimensions=[facet.label for facet in facets],
-        facets=facets,
+        required_dimensions=[facet.label for facet in budgeted_facets],
+        facets=budgeted_facets,
     )
 
 
@@ -202,48 +211,60 @@ def _coerce_research_brief(
                 )
             )
 
-    if not validated_facets:
-        dimensions = candidate.get("required_dimensions") or []
-        labels = _unique_strings([str(value) for value in dimensions])
-        for index, label in enumerate(labels[:max_queries]):
+    # Required dimensions are contractual coverage targets. Add a facet for every
+    # dimension that the planner did not map explicitly, rather than silently dropping it.
+    represented_labels = {re.sub(r"\\s+", " ", facet.label).strip().casefold() for facet in validated_facets}
+    for index, dimension in enumerate(candidate.get("required_dimensions") or []):
+        label = re.sub(r"\\s+", " ", str(dimension)).strip()
+        key = label.casefold()
+        if label and key not in represented_labels and len(validated_facets) < 8:
             validated_facets.append(
                 ResearchFacet(
-                    facet_id=f"dimension-{index + 1}",
+                    facet_id=f"required-{index + 1}",
                     label=label[:120],
-                    objective=f"Find evidence that addresses: {label}",
+                    objective=f"Find evidence that directly addresses: {label}"[:500],
                     search_queries=[f"{question} {label}"],
                 )
             )
+            represented_labels.add(key)
+
     if not validated_facets:
         raise ValueError("The planner did not define any answerable research facets.")
 
-    # Give every facet one targeted query before allocating any spare query budget.
-    selected: list[ResearchFacet] = []
+    # Preserve every planned facet, but never exceed the initial search-query budget.
+    # Facets without an initial query remain eligible for targeted follow-up research.
     query_budget = max(1, min(max_queries, 8))
-    for facet in validated_facets:
-        query = facet.search_queries[0] if facet.search_queries else (
-            f"{question} {facet.label} {facet.objective}"
-        )
-        selected.append(facet.model_copy(update={"search_queries": [query]}))
-        if len(selected) >= query_budget:
-            break
+    selected: list[ResearchFacet] = []
+    used_queries: set[str] = set()
+    remaining_slots = query_budget
 
-    # Allocate remaining query slots to additional facet-specific formulations.
-    used_queries = {facet.search_queries[0].casefold() for facet in selected}
-    remaining = query_budget - len(selected)
-    if remaining > 0:
+    for facet in validated_facets[:8]:
+        available = [query for query in facet.search_queries if query.casefold() not in used_queries]
+        if not available and remaining_slots:
+            available = [f"{question} {facet.label} {facet.objective}"]
+        if available and remaining_slots:
+            selected.append(
+                facet.model_copy(update={"search_queries": [available[0]]})
+            )
+            used_queries.add(available[0].casefold())
+            remaining_slots -= 1
+        else:
+            selected.append(facet.model_copy(update={"search_queries": []}))
+
+    # Spend any unused query slots on additional formulations of already planned facets.
+    if remaining_slots:
         for index, facet in enumerate(validated_facets[:len(selected)]):
             extras = [
                 query for query in facet.search_queries[1:]
                 if query.casefold() not in used_queries
             ]
-            if extras and remaining:
+            if extras and remaining_slots:
                 selected[index] = selected[index].model_copy(
                     update={"search_queries": [*selected[index].search_queries, extras[0]]}
                 )
                 used_queries.add(extras[0].casefold())
-                remaining -= 1
-            if remaining <= 0:
+                remaining_slots -= 1
+            if remaining_slots <= 0:
                 break
 
     facets_with_ids = [
@@ -252,10 +273,12 @@ def _coerce_research_brief(
     ]
     candidate["facets"] = [facet.model_dump(mode="json") for facet in facets_with_ids]
     candidate["objective"] = str(candidate.get("objective") or question)
-    candidate.setdefault(
-        "required_dimensions",
-        [facet.label for facet in facets_with_ids],
-    )
+    candidate["required_dimensions"] = _unique_strings(
+        [
+            *candidate.get("required_dimensions", []),
+            *[facet.label for facet in facets_with_ids],
+        ]
+    )[:12]
     return ResearchBrief.model_validate(candidate)
 
 
