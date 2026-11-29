@@ -21,7 +21,7 @@ function tokenExpiry(token: string): number {
   } catch { return 0; }
 }
 function clearExpiredToken(): void {
-  if (tokenValue && tokenExpiry(currentToken) <= Date.now()) {
+  if (tokenValue && tokenExpiry(tokenValue) <= Date.now()) {
     tokenValue = null;
     sessionStorage.removeItem(SESSION_KEY);
   }
@@ -40,7 +40,7 @@ export function currentToken(): string | null { clearExpiredToken(); return toke
 export function onAuthState(callback: (token: string | null) => void): () => void {
   clearExpiredToken();
   callbacks.add(callback);
-  callback(currentToken);
+  callback(tokenValue);
   return () => callbacks.delete(callback);
 }
 export function signOutUser(): void {
