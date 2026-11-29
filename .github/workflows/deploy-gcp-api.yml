@@ -9,6 +9,7 @@ on:
     paths:
       - .github/workflows/deploy-gcp-api.yml
       - deployment/bootstrap_gcp_iam.sh
+      - deployment/cloudbuild-research-api.yaml
       - .python-version
       - research_agent/**
       - research_core/**
@@ -120,9 +121,10 @@ jobs:
           # Build operations too frequently and hit the 60-requests/min quota.
           IMAGE_URI="us-central1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/$SERVICE_NAME:$GITHUB_SHA"
           BUILD_ID="$(gcloud builds submit . \
+            --config=deployment/cloudbuild-research-api.yaml \
             --project="$PROJECT_ID" \
             --region="$REGION" \
-            --pack="builder=gcr.io/buildpacks/builder:google-24,image=$IMAGE_URI" \
+            --substitutions="_IMAGE_URI=$IMAGE_URI" \
             --async \
             --format='value(ID)')"
           if [ -z "$BUILD_ID" ]; then
