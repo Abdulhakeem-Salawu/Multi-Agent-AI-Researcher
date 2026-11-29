@@ -17,12 +17,67 @@ export type ResearchJobStatus =
   | "completed"
   | "failed";
 
+export interface ResearchActivitySource {
+  source_id?: string;
+  title?: string;
+  url?: string;
+  published_date?: string | null;
+  excerpt?: string;
+  relevance_score?: number | null;
+}
+
+export interface ResearchActivityClaim {
+  claim_id?: string;
+  claim?: string;
+  source_ids?: string[];
+  status?: ClaimVerificationStatus | string;
+  confidence?: number | null;
+  supporting_evidence?: string[];
+  contradicting_evidence?: string[];
+}
+
+export interface ResearchActivityEvent {
+  event_id?: number;
+  type: string;
+  title: string;
+  message: string;
+  created_at: string;
+  query?: string;
+  sources?: ResearchActivitySource[];
+  claims?: ResearchActivityClaim[];
+  preview?: string;
+  source_count?: number;
+  claim_count?: number;
+  research_rounds?: number;
+  status?: string;
+  overall_score?: number | null;
+  ready_for_publication?: boolean | null;
+  issues?: string[];
+  count?: number;
+}
+
 export interface ResearchJobResponse {
   job_id: string;
   status: ResearchJobStatus;
   stage?: string;
   error?: string;
+  events?: ResearchActivityEvent[];
+  last_event_id?: number;
   report?: ResearchReport;
+}
+
+export interface ResearchRunSummary {
+  run_id: number;
+  created_at: string;
+  question: string;
+  source_count: number;
+  claim_count: number;
+  research_rounds: number;
+  activity_events?: ResearchActivityEvent[];
+}
+
+export interface ResearchRunHistoryResponse {
+  items: ResearchRunSummary[];
 }
 
 export interface EvidenceSpan {
@@ -87,6 +142,7 @@ export interface ResearchReport {
   research_rounds: number;
   run_id: number | null;
   created_at: string;
+  activity_events?: ResearchActivityEvent[];
 }
 
 export interface HealthResponse {
