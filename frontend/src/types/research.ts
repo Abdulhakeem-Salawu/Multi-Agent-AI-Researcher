@@ -24,6 +24,8 @@ export interface ResearchActivitySource {
   published_date?: string | null;
   excerpt?: string;
   relevance_score?: number | null;
+  facet_ids?: string[];
+  retrieval_components?: Record<string, number>;
 }
 
 export interface ResearchActivityClaim {
@@ -44,6 +46,9 @@ export interface ResearchActivityEvent {
   created_at: string;
   query?: string;
   sources?: ResearchActivitySource[];
+  required_dimensions?: string[];
+  facets?: Array<{ facet_id: string; label: string; objective?: string }>;
+  facet_coverage?: Array<{ facet_id: string; label: string; status: string; source_count: number }>;
   claims?: ResearchActivityClaim[];
   preview?: string;
   source_count?: number;
@@ -97,6 +102,8 @@ export interface EvidenceSource {
   search_score: number;
   relevance_score: number;
   retrieved_excerpt: string;
+  facet_ids?: string[];
+  retrieval_components?: Record<string, number>;
 }
 
 export interface ClaimAssessment {
@@ -129,6 +136,8 @@ export interface ReportReview {
   strengths: string[];
   issues: string[];
   rationale: string;
+  question_relevance_score?: number | null;
+  facet_coverage_score?: number | null;
 }
 
 export interface ResearchReport {
@@ -140,6 +149,14 @@ export interface ResearchReport {
   report_review: ReportReview;
   limitations: string[];
   query_plan: string[];
+  research_brief?: {
+    objective: string;
+    scope?: string;
+    timeframe?: string | null;
+    required_dimensions: string[];
+    facets: Array<{ facet_id: string; label: string; objective: string; search_queries: string[] }>;
+  } | null;
+  facet_coverage?: Array<{ facet_id: string; label: string; status: "covered" | "missing"; source_count: number }>;
   research_rounds: number;
   run_id: number | null;
   created_at: string;
