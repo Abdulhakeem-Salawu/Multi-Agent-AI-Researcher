@@ -58,9 +58,7 @@ def require_firebase_user(
             credentials.credentials,
             app=_firebase_app(),
         )
-    except (firebase_auth.InvalidIdTokenError, firebase_auth.ExpiredIdTokenError,
-            firebase_auth.RevokedIdTokenError, firebase_auth.CertificateFetchError,
-            firebase_auth.UserDisabledError):
+    except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Your sign-in session is invalid or has expired. Sign in again.",
