@@ -13,7 +13,7 @@ env:
   SERVICE_NAME: multi-agent-ai-researcher-api
   RUNTIME_SERVICE_ACCOUNT: research-api-runtime@pioneering-axe-233302.iam.gserviceaccount.com
   MODAL_RESEARCH_URL: https://hakeemsalawu3--multi-agent-ai-researcher-research-api.us-east.modal.run
-  FRONTEND_ORIGIN: https://multi-agent-ai-researcher-424q.netlify.app
+  FRONTEND_ORIGIN: https://multi-agent-ai-researcher-424q.netlify.app\n  GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
 
 jobs:
   deploy:
@@ -95,6 +95,6 @@ jobs:
             --max=3 \
             --timeout=900 \
             --concurrency=1 \
-            --set-env-vars="RESEARCH_EXECUTION_BACKEND=modal,RESEARCH_STORAGE_BACKEND=firestore,RESEARCH_AUTH_REQUIRED=true,FIREBASE_AUTH_PROJECT_ID=pioneering-axe-233302,GOOGLE_CLOUD_PROJECT=pioneering-axe-233302,MODAL_RESEARCH_TIMEOUT_SECONDS=900,MODAL_RESEARCH_URL=$MODAL_RESEARCH_URL,FRONTEND_ORIGINS=$FRONTEND_ORIGIN" \
+            --set-env-vars="RESEARCH_EXECUTION_BACKEND=modal,RESEARCH_STORAGE_BACKEND=firestore,RESEARCH_AUTH_REQUIRED=true,GOOGLE_OAUTH_CLIENT_ID=$GOOGLE_OAUTH_CLIENT_ID,GOOGLE_CLOUD_PROJECT=pioneering-axe-233302,MODAL_RESEARCH_TIMEOUT_SECONDS=900,MODAL_RESEARCH_URL=$MODAL_RESEARCH_URL,FRONTEND_ORIGINS=$FRONTEND_ORIGIN" \
             --set-secrets=MODAL_PROXY_TOKEN_ID=modal-proxy-token-id:latest,MODAL_PROXY_TOKEN_SECRET=modal-proxy-token-secret:latest
           gcloud run services describe "$SERVICE_NAME" --project="$PROJECT_ID" --region="$REGION" --format='value(status.url)'
