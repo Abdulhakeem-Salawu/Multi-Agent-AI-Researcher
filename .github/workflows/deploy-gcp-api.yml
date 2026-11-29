@@ -1,4 +1,5 @@
 name: Deploy GCP research API
+# Triggered after the project IAM grants for Cloud Run source deployment were applied.
 
 on:
   workflow_dispatch:
