@@ -326,3 +326,4 @@ Before deploying:
 6. Cloud Run verifies tokens using `GOOGLE_OAUTH_CLIENT_ID` and `RESEARCH_AUTH_REQUIRED=true`; protected research routes reject missing or invalid tokens. Health remains public.
 
 Google OAuth sign-in does not require Firebase onboarding. OAuth access policies and user consent requirements still apply.
+
