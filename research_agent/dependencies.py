@@ -70,6 +70,9 @@ class ResearchDependencies:
     store: ResearchRunStorage | None = None
     semantic_scorer: object | None = None
     reranker: object | None = None
+    reranker_enabled: bool = True
+    semantic_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
+    reranker_model_name: str = "cross-encoder/ms-marco-MiniLM-L6-v2"
 
 
 def build_default_dependencies(
@@ -118,4 +121,7 @@ def build_default_dependencies(
         store=build_run_store(settings.database_path) if store_results else None,
         semantic_scorer=semantic_scorer,
         reranker=reranker,
+        reranker_enabled=settings.reranker_enabled,
+        semantic_model_name=settings.semantic_model_name,
+        reranker_model_name=settings.reranker_model_name,
     )
