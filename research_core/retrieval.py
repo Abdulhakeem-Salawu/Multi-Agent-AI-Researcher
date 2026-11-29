@@ -235,7 +235,9 @@ def rank_hits_detailed(
         else:
             facet_scores[facet_id] = _normalise(_bm25_scores(facet_query, candidates))
 
-    facet_membership: list[set[str]] = [set(hit.facet_ids) for hit in candidates]
+    # Search provenance is not itself proof of facet relevance. Coverage is
+    # assigned only when lexical/semantic facet scoring supports the match.
+    facet_membership: list[set[str]] = [set() for _hit in candidates]
     for facet_id, scores in facet_scores.items():
         ranked_indices = sorted(range(len(scores)), key=lambda index: (-scores[index], index))
         threshold = max(0.20, (scores[ranked_indices[0]] * 0.65)) if ranked_indices else 1.0
@@ -243,8 +245,10 @@ def rank_hits_detailed(
             if value >= threshold:
                 facet_membership[index].add(facet_id)
         # Always retain the strongest two candidates for each planned facet.
-        for index in ranked_indices[: min(2, len(ranked_indices))]:
-            facet_membership[index].add(facet_id)
+        if ranked_indices and scores[ranked_indices[0]] > 0.10:
+            for index in ranked_indices[: min(2, len(ranked_indices))]:
+                if scores[index] > 0.10:
+                    facet_membership[index].add(facet_id)
 
     base_scores: list[float] = []
     components_list: list[dict[str, float]] = []
