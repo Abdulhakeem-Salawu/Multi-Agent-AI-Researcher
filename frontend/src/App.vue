@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { getHealth, runResearch } from "./api/research";
 import type { ClaimVerification, ResearchReport } from "./types/research";
 import { isAuthConfigured, onAuthState, renderGoogleButton, signOutUser } from "./auth";
@@ -24,7 +24,7 @@ onMounted(() => {
     authUser.value = token ? "Google account" : null;
     authReady.value = true;
   });
-  if (googleButton.value) renderGoogleButton(googleButton.value);
+  watch([authReady, authUser], async () => {\n    await nextTick();\n    if (!authUser.value && authReady.value && googleButton.value) renderGoogleButton(googleButton.value);\n  }, { immediate: true });
 });
 
 const canSubmit = computed(() => question.value.trim().length >= 8 && !isRunning.value);
