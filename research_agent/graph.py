@@ -530,7 +530,7 @@ def build_research_graph(
             facet.facet_id: (
                 " ".join(facet.search_queries)
                 if facet.search_queries
-                else " ".join([facet.label, facet.objective])
+                else f"{facet.label} {facet.objective}"
             )
             for facet in (brief.facets if brief else [])
         }
