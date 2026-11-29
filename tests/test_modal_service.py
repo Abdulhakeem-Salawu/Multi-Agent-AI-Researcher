@@ -23,13 +23,16 @@ REPORT = {
 class FakeCall:
     object_id = "fc-test-call-123"
 
-    def __init__(self, result=REPORT, *, pending=False):
+    def __init__(self, result=REPORT, *, pending=False, error=None):
         self.result = result
         self.pending = pending
+        self.error = error
         self.timeout_seen = None
 
     def get(self, timeout=None):
         self.timeout_seen = timeout
+        if self.error is not None:
+            raise self.error
         if self.pending:
             raise modal.exception.TimeoutError("Still running")
         return self.result
@@ -106,6 +109,86 @@ def test_modal_research_api_returns_real_running_stage():
     assert response.status_code == 200
     assert response.json()["status"] == "running"
     assert response.json()["stage"] == "Verifying claims against source evidence"
+
+
+
+def test_modal_research_api_keeps_transient_status_errors_nonterminal():
+    worker = FakeWorker()
+    worker.call = FakeCall(error=RuntimeError("temporary Modal control-plane error"))
+    progress_store = {
+        "fc-test-call-123": {"request_id": "gcp-run-12345678"},
+        "gcp-run-12345678": {
+            "status": "running",
+            "stage": "Verifying claims against source evidence",
+        },
+    }
+    client = TestClient(
+        create_modal_research_api(
+            worker,
+            model_id="Qwen/Qwen3-1.7B",
+            progress_store=progress_store,
+            call_loader=lambda job_id: worker.call,
+        )
+    )
+
+    response = client.get("/v1/research/jobs/fc-test-call-123")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "running"
+    assert response.json()["stage"] == "Verifying claims against source evidence"
+
+
+def test_modal_research_api_does_not_mark_progress_completed_before_report_is_ready():
+    worker = FakeWorker(pending=True)
+    progress_store = {
+        "fc-test-call-123": {"request_id": "gcp-run-12345678"},
+        "gcp-run-12345678": {
+            "status": "completed",
+            "stage": "Research complete",
+        },
+    }
+    client = TestClient(
+        create_modal_research_api(
+            worker,
+            model_id="Qwen/Qwen3-1.7B",
+            progress_store=progress_store,
+            call_loader=lambda job_id: worker.call,
+        )
+    )
+
+    response = client.get("/v1/research/jobs/fc-test-call-123")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "running"
+    assert response.json()["stage"] == "Finalising the completed research report"
+    assert "report" not in response.json()
+
+
+def test_modal_research_api_reports_worker_failure_from_progress_store():
+    worker = FakeWorker()
+    worker.call = FakeCall(error=RuntimeError("worker raised"))
+    progress_store = {
+        "fc-test-call-123": {"request_id": "gcp-run-12345678"},
+        "gcp-run-12345678": {
+            "status": "failed",
+            "stage": "Research failed",
+            "error": "ExecutionError",
+        },
+    }
+    client = TestClient(
+        create_modal_research_api(
+            worker,
+            model_id="Qwen/Qwen3-1.7B",
+            progress_store=progress_store,
+            call_loader=lambda job_id: worker.call,
+        )
+    )
+
+    response = client.get("/v1/research/jobs/fc-test-call-123")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "failed"
+    assert response.json()["error"] == "ExecutionError"
 
 
 def test_modal_research_api_preserves_the_legacy_synchronous_endpoint():
