@@ -149,7 +149,7 @@ def _get_research_graph():
             max_input_tokens=24576,
             enable_thinking=False,
         )
-        settings = build_default_dependencies(
+        dependencies = build_default_dependencies(
             llm=chat_model,
             llm_model=model_id,
             store_results=False,
