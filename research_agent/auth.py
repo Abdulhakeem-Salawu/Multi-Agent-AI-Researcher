@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-from functools import lru_cache
 from typing import Any
 
 from fastapi import Depends, HTTPException, status
@@ -11,67 +10,68 @@ _bearer = HTTPBearer(auto_error=False)
 _bearer_dependency = Depends(_bearer)
 
 
-@lru_cache(maxsize=1)
-def _firebase_app():
-    """Use Application Default Credentials (Cloud Run service identity in production)."""
-    import firebase_admin
+def verify_google_token(token: str, client_id: str) -> dict[str, Any]:
+    """Verify a Google OpenID Connect ID token against this app's web client ID."""
+    from google.auth.transport.requests import Request
+    from google.oauth2 import id_token
 
-    project_id = (
-        os.getenv("FIREBASE_AUTH_PROJECT_ID")
-        or os.getenv("GOOGLE_CLOUD_PROJECT")
-        or os.getenv("GCLOUD_PROJECT")
-    )
-    if not project_id:
-        raise RuntimeError("Set FIREBASE_AUTH_PROJECT_ID for Firebase ID-token verification.")
-
-    try:
-        return firebase_admin.get_app()
-    except ValueError:
-        return firebase_admin.initialize_app(options={"projectId": project_id})
+    claims = id_token.verify_oauth2_token(token, Request(), audience=client_id)
+    if claims.get("iss") not in {"accounts.google.com", "https://accounts.google.com"}:
+        raise ValueError("Unexpected Google token issuer.")
+    return dict(claims)
 
 
-def require_firebase_user(
+def _auth_required() -> bool:
+    return os.getenv("RESEARCH_AUTH_REQUIRED", "false").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
+def require_authenticated_user(
     credentials: HTTPAuthorizationCredentials | None = _bearer_dependency,
 ) -> dict[str, Any] | None:
-    """Verify Firebase user identity when RESEARCH_AUTH_REQUIRED=true.
+    """Verify Google-issued bearer ID tokens when production auth is enabled.
 
-    Local development stays frictionless by default. The production Cloud Run
-    deployment explicitly enables verification and must never disable it.
+    Local development remains frictionless by default. Production must set
+    RESEARCH_AUTH_REQUIRED=true and GOOGLE_OAUTH_CLIENT_ID.
     """
-    auth_required = os.getenv("RESEARCH_AUTH_REQUIRED", "false").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-    if not auth_required:
+    if not _auth_required():
         return None
 
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Sign in is required to use the research service.",
+            detail="Sign in with Google is required to use the research service.",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    client_id = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+    if not client_id:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google sign-in is not configured on the research API.",
         )
 
     try:
-        from firebase_admin import auth as firebase_auth
-
-        decoded = firebase_auth.verify_id_token(
-            credentials.credentials,
-            app=_firebase_app(),
-        )
+        claims = verify_google_token(credentials.credentials, client_id)
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Your sign-in session is invalid or has expired. Sign in again.",
+            detail="Your Google sign-in session is invalid or has expired. Sign in again.",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
-    uid = decoded.get("uid")
-    if not isinstance(uid, str) or not uid:
+    user_id = claims.get("sub")
+    if not isinstance(user_id, str) or not user_id or claims.get("email_verified") is not True:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="The sign-in token does not contain a valid user identity.",
+            detail="The Google account token does not contain a verified user identity.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
-    return decoded
+
+    return {
+        "uid": user_id,
+        "email": claims.get("email"),
+        "name": claims.get("name"),
+        "picture": claims.get("picture"),
+    }
