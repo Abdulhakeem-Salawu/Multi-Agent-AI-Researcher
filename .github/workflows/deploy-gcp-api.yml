@@ -110,13 +110,55 @@ jobs:
             echo "Set GOOGLE_OAUTH_CLIENT_ID as a GitHub Actions variable or repository secret before deployment." >&2
             exit 1
           fi
-      - name: Deploy Google-authenticated Cloud Run API
+      - name: Build and deploy Google-authenticated Cloud Run API
         timeout-minutes: 25
         run: |
           set -euo pipefail
+
+          # Build the image asynchronously with Cloud Build buildpacks. The
+          # previous "gcloud run deploy --source" path internally polled Cloud
+          # Build operations too frequently and hit the 60-requests/min quota.
+          IMAGE_URI="us-central1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/$SERVICE_NAME:$GITHUB_SHA"
+          BUILD_ID="$(gcloud builds submit . \
+            --project="$PROJECT_ID" \
+            --region="$REGION" \
+            --service-account="projects/$PROJECT_ID/serviceAccounts/$RUNTIME_SERVICE_ACCOUNT" \
+            --pack="builder=gcr.io/buildpacks/builder:google-24,image=$IMAGE_URI" \
+            --async \
+            --format='value(ID)')"
+          if [ -z "$BUILD_ID" ]; then
+            echo "Cloud Build did not return a build ID." >&2
+            exit 1
+          fi
+          echo "Submitted Cloud Build: $BUILD_ID"
+
+          # One Cloud Build status read every 10 seconds stays comfortably
+          # below the project's Build and Operation Get requests quota.
+          BUILD_STATUS=""
+          for attempt in $(seq 1 120); do
+            BUILD_STATUS="$(gcloud builds describe "$BUILD_ID" --project="$PROJECT_ID" --region="$REGION" --format='value(status)' 2>/dev/null || true)"
+            case "$BUILD_STATUS" in
+              SUCCESS)
+                echo "Cloud Build succeeded: $BUILD_ID"
+                break
+                ;;
+              FAILURE|INTERNAL_ERROR|TIMEOUT|CANCELLED|EXPIRED)
+                echo "Cloud Build ended with status $BUILD_STATUS." >&2
+                gcloud builds describe "$BUILD_ID" --project="$PROJECT_ID" --region="$REGION" --format=yaml >&2 || true
+                exit 1
+                ;;
+            esac
+            echo "Waiting for Cloud Build $BUILD_ID (attempt $attempt/120; status=$BUILD_STATUS)..."
+            sleep 10
+          done
+          if [ "$BUILD_STATUS" != "SUCCESS" ]; then
+            echo "Timed out waiting for Cloud Build $BUILD_ID." >&2
+            gcloud builds describe "$BUILD_ID" --project="$PROJECT_ID" --region="$REGION" --format=yaml >&2 || true
+            exit 1
+          fi
+
           gcloud run deploy "$SERVICE_NAME" \
-            --source=. \
-            --build-service-account="projects/$PROJECT_ID/serviceAccounts/$RUNTIME_SERVICE_ACCOUNT" \
+            --image="$IMAGE_URI" \
             --project="$PROJECT_ID" \
             --region="$REGION" \
             --platform=managed \
@@ -132,8 +174,7 @@ jobs:
             --set-env-vars="RESEARCH_EXECUTION_BACKEND=modal,RESEARCH_STORAGE_BACKEND=firestore,RESEARCH_AUTH_REQUIRED=true,GOOGLE_OAUTH_CLIENT_ID=$GOOGLE_OAUTH_CLIENT_ID,GOOGLE_CLOUD_PROJECT=pioneering-axe-233302,MODAL_RESEARCH_TIMEOUT_SECONDS=900,MODAL_RESEARCH_URL=$MODAL_RESEARCH_URL,FRONTEND_ORIGINS=$FRONTEND_ORIGIN" \
             --set-secrets=MODAL_PROXY_TOKEN_ID=modal-proxy-token-id:latest,MODAL_PROXY_TOKEN_SECRET=modal-proxy-token-secret:latest
 
-          # Avoid gcloud run deploy's high-frequency Cloud Build operation polling.
-          # Poll the Cloud Run service resource every 10 seconds instead.
+          # Poll Cloud Run readiness separately from the Cloud Build operation.
           for attempt in $(seq 1 90); do
             if service_json="$(gcloud run services describe "$SERVICE_NAME" --project="$PROJECT_ID" --region="$REGION" --format=json 2>/dev/null)"; then
               IFS=$'\t' read -r ready latest_created latest_ready url reason message < <(
