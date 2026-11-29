@@ -47,4 +47,34 @@ jobs:
               "checked_at": datetime.now(timezone.utc).isoformat(),
               "progress_record": record,
           }, indent=2, default=str))
+
+          call_ids = [
+              key
+              for key, value in progress.items()
+              if isinstance(value, dict) and value.get("request_id") == job_id
+          ]
+          print(json.dumps({
+              "modal_function_call_ids": call_ids,
+          }, indent=2, default=str))
+
+          for call_id in call_ids:
+              print(f"===== FunctionCall result {call_id} =====")
+              try:
+                  result = modal.FunctionCall.from_id(call_id).get(timeout=15)
+                  if isinstance(result, dict):
+                      print(json.dumps({
+                          "result_type": "dict",
+                          "fields": sorted(result.keys()),
+                          "answer_characters": len(str(result.get("answer", ""))),
+                          "source_count": len(result.get("sources", [])),
+                          "verified_claim_count": len(result.get("claim_verifications", [])),
+                          "question_present": bool(result.get("question")),
+                      }, indent=2))
+                  else:
+                      print(json.dumps({"result_type": type(result).__name__}))
+              except Exception as exc:
+                  print(json.dumps({
+                      "result_error_type": type(exc).__name__,
+                      "result_error": str(exc)[:600],
+                  }, indent=2))
           PY
