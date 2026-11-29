@@ -72,12 +72,22 @@ function isBlockStart(lines: string[], index: number): boolean {
   const line = lines[index] ?? "";
   return (
     /^\s{0,3}#{1,6}\s+/.test(line) ||
-    /^\s{0,3}>s?/.test(line) ||
+    /^\s{0,3}>\s?/.test(line) ||
     /^\s{0,3}```/.test(line) ||
     /^\s{0,3}(?:---+|___+|\*\*\*+)\s*$/.test(line) ||
     isUnorderedListLine(line) ||
     isOrderedListLine(line)
   );
+}
+
+function isTableSeparator(line: string): boolean {
+  const cells = splitTableCells(line);
+  return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell.replace(/\s/g, "")));
+}
+
+function splitTableCells(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return trimmed.split("|").map((cell) => cell.trim());
 }
 
 function renderBlocks(source: string): string {
@@ -107,6 +117,43 @@ function renderBlocks(source: string): string {
       continue;
     }
 
+    if (
+      line.includes("|") &&
+      index + 1 < lines.length &&
+      isTableSeparator(lines[index + 1] ?? "")
+    ) {
+      const headerCells = splitTableCells(line);
+      const separatorCells = splitTableCells(lines[index + 1] ?? "");
+      const alignments = separatorCells.map((cell) =>
+        cell.startsWith(":") && cell.endsWith(":")
+          ? "center"
+          : cell.endsWith(":")
+            ? "right"
+            : "left",
+      );
+      const header = headerCells
+        .map((cell, cellIndex) =>
+          `<th style="text-align:${alignments[cellIndex] ?? "left"}">${renderInline(cell)}</th>`,
+        )
+        .join("");
+      const bodyRows: string[] = [];
+      index += 2;
+      while (index < lines.length && (lines[index] ?? "").includes("|") && (lines[index] ?? "").trim()) {
+        const cells = splitTableCells(lines[index] ?? "");
+        const row = headerCells
+          .map((_cell, cellIndex) =>
+            `<td style="text-align:${alignments[cellIndex] ?? "left"}">${renderInline(cells[cellIndex] ?? "")}</td>`,
+          )
+          .join("");
+        bodyRows.push(`<tr>${row}</tr>`);
+        index += 1;
+      }
+      html.push(
+        `<div class="markdown-table-wrap"><table><thead><tr>${header}</tr></thead><tbody>${bodyRows.join("")}</tbody></table></div>`,
+      );
+      continue;
+    }
+
     const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
     if (heading) {
       const level = heading[1]?.length ?? 2;
@@ -121,10 +168,10 @@ function renderBlocks(source: string): string {
       continue;
     }
 
-    if (/^\s{0,3}>s?/.test(line)) {
+    if (/^\s{0,3}>\s?/.test(line)) {
       const quote: string[] = [];
-      while (index < lines.length && /^\s{0,3}>s?/.test(lines[index] ?? "")) {
-        quote.push((lines[index] ?? "").replace(/^\s{0,3}>s?/, ""));
+      while (index < lines.length && /^\s{0,3}>\s?/.test(lines[index] ?? "")) {
+        quote.push((lines[index] ?? "").replace(/^\s{0,3}>\s?/, ""));
         index += 1;
       }
       html.push(`<blockquote>${renderBlocks(quote.join("\n"))}</blockquote>`);
