@@ -143,10 +143,10 @@ jobs:
               str(status.get("latestCreatedRevisionName", "")),
               str(status.get("latestReadyRevisionName", "")),
               str(status.get("url", "")),
-              str(ready_condition.get("reason", "")).replace("\\t", " ").replace("\\n", " "),
-              str(ready_condition.get("message", "")).replace("\\t", " ").replace("\\n", " "),
+              str(ready_condition.get("reason", "")).replace("\t", " ").replace("\n", " "),
+              str(ready_condition.get("message", "")).replace("\t", " ").replace("\n", " "),
           ]
-          print("\\t".join(values))
+          print("\t".join(values))
           '
               )
 
