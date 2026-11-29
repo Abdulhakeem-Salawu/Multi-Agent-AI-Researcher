@@ -386,3 +386,5 @@ h1, h2, h3, p { margin-top: 0; }
 .auth-avatar { position:relative; overflow:visible; }
 .logout-label { position:absolute;top:38px;right:0;display:none;padding:6px 8px;border:1px solid #e6ebf0;border-radius:5px;background:#fff;color:#64748b;font-size:10px;white-space:nowrap; }
 .auth-avatar:hover .logout-label { display:block; }
+
+.google-signin-button { display:flex; justify-content:center; margin:20px 0; min-height:44px; }
