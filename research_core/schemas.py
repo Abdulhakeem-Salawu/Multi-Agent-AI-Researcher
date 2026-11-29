@@ -25,6 +25,30 @@ class RetrievedHit(SearchHit):
     retrieved_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
+class ResearchFacet(BaseModel):
+    facet_id: str = Field(min_length=1, max_length=40)
+    label: str = Field(min_length=2, max_length=120)
+    objective: str = Field(min_length=8, max_length=500)
+    search_queries: list[str] = Field(default_factory=list, max_length=4)
+
+
+class ResearchBrief(BaseModel):
+    objective: str = Field(min_length=8, max_length=1000)
+    scope: str = Field(default="", max_length=1200)
+    timeframe: str | None = Field(default=None, max_length=120)
+    required_dimensions: list[str] = Field(default_factory=list, max_length=12)
+    constraints: list[str] = Field(default_factory=list, max_length=12)
+    exclusions: list[str] = Field(default_factory=list, max_length=12)
+    facets: list[ResearchFacet] = Field(default_factory=list, max_length=8)
+
+
+class ResearchFacetCoverage(BaseModel):
+    facet_id: str
+    label: str
+    status: Literal["covered", "missing"] = "missing"
+    source_count: int = Field(default=0, ge=0)
+
+
 class EvidenceSource(BaseModel):
     id: str
     title: str
@@ -33,8 +57,10 @@ class EvidenceSource(BaseModel):
     docid: str | None = None
     retrieved_at: datetime
     search_score: float = Field(ge=0.0, le=1.0)
-    relevance_score: float = Field(ge=0.0)
+    relevance_score: float = Field(ge=0.0, le=1.0)
     retrieved_excerpt: str = ""
+    facet_ids: list[str] = Field(default_factory=list)
+    retrieval_components: dict[str, float] = Field(default_factory=dict)
 
 
 class ClaimAssessment(BaseModel):
@@ -89,6 +115,8 @@ class ReportReview(BaseModel):
     strengths: list[str] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)
     rationale: str = ""
+    question_relevance_score: float | None = Field(default=None, ge=0.0, le=5.0)
+    facet_coverage_score: float | None = Field(default=None, ge=0.0, le=5.0)
 
 
 class ResearchReport(BaseModel):
@@ -100,6 +128,8 @@ class ResearchReport(BaseModel):
     report_review: ReportReview = Field(default_factory=ReportReview)
     limitations: list[str] = Field(default_factory=list)
     query_plan: list[str] = Field(default_factory=list)
+    research_brief: ResearchBrief | None = None
+    facet_coverage: list[ResearchFacetCoverage] = Field(default_factory=list)
     research_rounds: int = Field(default=0, ge=0)
     run_id: int | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
