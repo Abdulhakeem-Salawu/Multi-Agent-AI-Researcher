@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from datetime import datetime, timezone
 
@@ -11,11 +12,16 @@ from research_agent.dependencies import build_default_dependencies
 from research_agent.graph import build_research_graph
 from research_agent.modal_service import create_modal_research_api
 from research_core.llm import TransformersQwen3ChatModel
+from research_core.retrieval import (
+    SentenceTransformerCrossEncoder,
+    SentenceTransformerSemanticScorer,
+)
 from research_core.schemas import ResearchReport
 from research_observability.metrics import track_research_run
 from research_observability.tracing import flush_telemetry, observation
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 APP_NAME = "multi-agent-ai-researcher"
 DEFAULT_MODEL_ID = "Qwen/Qwen3-1.7B"
@@ -59,6 +65,9 @@ def _secret_values() -> dict[str, str | None]:
         "MAX_EVIDENCE_SOURCES",
         "MAX_RESEARCH_ROUNDS",
         "RETRIEVAL_MODE",
+        "RETRIEVAL_RERANKER_ENABLED",
+        "RETRIEVAL_SEMANTIC_MODEL",
+        "RETRIEVAL_RERANKER_MODEL",
     )
     return {
         key: value.strip().replace("\r", "").replace("\n", "")
@@ -89,6 +98,7 @@ base_image = (
         "transformers>=4.51,<6.0",
         "accelerate>=1.0",
         "safetensors>=0.4",
+        "sentence-transformers>=3.0,<6.0",
     )
     .add_local_python_source(
         "research_agent",
@@ -139,13 +149,37 @@ def _get_research_graph():
             max_input_tokens=24576,
             enable_thinking=False,
         )
-        # Commit newly downloaded weights so later GPU containers can reuse the cache.
-        hf_cache.commit()
-        dependencies = build_default_dependencies(
+        settings = build_default_dependencies(
             llm=chat_model,
             llm_model=model_id,
             store_results=False,
         )
+        semantic_scorer = None
+        reranker = None
+        # These compact retrieval models rerank the web-search candidate set;
+        # they do not replace the main Qwen reasoning model.
+        if settings.reranker_enabled:
+            try:
+                semantic_scorer = SentenceTransformerSemanticScorer(
+                    settings.semantic_model_name,
+                    device="cuda",
+                )
+                reranker = SentenceTransformerCrossEncoder(
+                    settings.reranker_model_name,
+                    device="cuda",
+                    batch_size=16,
+                )
+            except Exception:
+                logger.exception(
+                    "Semantic retrieval models could not be loaded; "
+                    "falling back to lexical/provider ranking."
+                )
+                semantic_scorer = None
+                reranker = None
+        dependencies.semantic_scorer = semantic_scorer
+        dependencies.reranker = reranker
+        # Commit newly downloaded Qwen and retrieval weights for later containers.
+        hf_cache.commit()
         _cached_graph = build_research_graph(dependencies)
     return _cached_graph
 
