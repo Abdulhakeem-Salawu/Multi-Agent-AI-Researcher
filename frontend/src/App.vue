@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { getHealth, runResearch } from "./api/research";
 import type { ClaimVerification, ResearchReport } from "./types/research";
+import { isAuthConfigured, onAuthState, signIn, signOutUser, signUp } from "./auth";
 
 type ApiStatus = "checking" | "online" | "offline";
 
@@ -10,6 +11,22 @@ const report = ref<ResearchReport | null>(null);
 const isRunning = ref(false);
 const errorMessage = ref("");
 const apiStatus = ref<ApiStatus>("checking");
+const authConfigured = isAuthConfigured();
+const authUser = ref<string | null>(null);
+const authReady = ref(false);
+const authMode = ref<"signin" | "signup">("signin");
+const authEmail = ref("");
+const authPassword = ref("");
+const authError = ref("");
+const authBusy = ref(false);
+let unsubscribeAuth: (() => void) | undefined;
+
+onMounted(() => {
+  unsubscribeAuth = onAuthState((user) => {
+    authUser.value = user?.email ?? null;
+    authReady.value = true;
+  });
+});
 
 const canSubmit = computed(() => question.value.trim().length >= 8 && !isRunning.value);
 const supportedCount = computed(
@@ -30,6 +47,26 @@ onMounted(async () => {
     apiStatus.value = "offline";
   }
 });
+
+async function submitAuth(): Promise<void> {
+  if (authBusy.value) return;
+  authError.value = "";
+  authBusy.value = true;
+  try {
+    if (authMode.value === "signin") await signIn(authEmail.value.trim(), authPassword.value);
+    else await signUp(authEmail.value.trim(), authPassword.value);
+  } catch (error) {
+    authError.value = error instanceof Error ? error.message : "Authentication failed.";
+  } finally {
+    authBusy.value = false;
+  }
+}
+
+async function logout(): Promise<void> {
+  await signOutUser();
+  report.value = null;
+  question.value = "";
+}
 
 async function submitResearch(): Promise<void> {
   const submittedQuestion = question.value.trim();
@@ -88,7 +125,23 @@ function formatDate(value: string): string {
 </script>
 
 <template>
-  <div class="app-shell">
+  <section v-if="!authReady" class="auth-screen"><div class="auth-panel"><strong>researcher</strong><p>Loading account session…</p></div></section>
+  <section v-else-if="!authConfigured || !authUser" class="auth-screen">
+    <form class="auth-panel" @submit.prevent="submitAuth">
+      <div class="auth-brand"><span class="brand-mark">✦</span><div><strong>researcher</strong><small>INTELLIGENCE WORKSPACE</small></div></div>
+      <div class="section-kicker">ACCOUNT ACCESS</div>
+      <h1>{{ authMode === "signin" ? "Welcome back." : "Create your account." }}</h1>
+      <p v-if="!authConfigured" class="auth-error">Firebase Authentication configuration is missing. Add the Firebase web app settings to Netlify environment variables before using this deployment.</p>
+      <template v-else>
+        <label class="auth-label">Email<input v-model="authEmail" type="email" autocomplete="email" required /></label>
+        <label class="auth-label">Password<input v-model="authPassword" type="password" :autocomplete="authMode === 'signin' ? 'current-password' : 'new-password'" minlength="6" required /></label>
+        <p v-if="authError" class="auth-error">{{ authError }}</p>
+        <button class="primary-button auth-submit" type="submit" :disabled="authBusy">{{ authBusy ? "Please wait…" : authMode === "signin" ? "Sign in" : "Create account" }}</button>
+        <button class="text-button auth-switch" type="button" @click="authMode = authMode === 'signin' ? 'signup' : 'signin'; authError = ''">{{ authMode === "signin" ? "Create an account" : "Already have an account? Sign in" }}</button>
+      </template>
+    </form>
+  </section>
+  <div v-else class="app-shell">
     <aside class="sidebar">
       <a class="brand" href="#" aria-label="Researcher workspace home" @click.prevent="startNewResearch">
         <span class="brand-mark" aria-hidden="true">
@@ -151,7 +204,7 @@ function formatDate(value: string): string {
         </div>
         <div class="topbar-right">
           <span class="runtime-chip"><span class="runtime-chip-dot"></span> Research environment</span>
-          <span class="avatar">AI</span>
+          <button class="avatar auth-avatar" type="button" :title="authUser" @click="logout">{{ authUser?.slice(0,1).toUpperCase() }}<span class="logout-label">Sign out</span></button>
         </div>
       </header>
 
