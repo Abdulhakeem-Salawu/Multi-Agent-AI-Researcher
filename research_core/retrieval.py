@@ -163,16 +163,40 @@ def _bounded_scores(values: Sequence[float], expected_count: int, scorer_name: s
     return scores
 
 
+def _normalise_lexical_token(token: str) -> str:
+    """Apply conservative suffix normalization for common English inflections."""
+    value = token.casefold()
+    if len(value) > 6 and value.endswith("ies"):
+        return value[:-3] + "y"
+    if len(value) > 6 and value.endswith("ing"):
+        value = value[:-3]
+        if len(value) > 3 and value[-1] == value[-2]:
+            value = value[:-1]
+        return value
+    if len(value) > 5 and value.endswith("ed"):
+        return value[:-2]
+    if len(value) > 7 and value.endswith("al"):
+        return value[:-2]
+    if len(value) > 5 and value.endswith("y"):
+        return value[:-1] + "i"
+    if len(value) > 4 and value.endswith("s"):
+        return value[:-1]
+    return value
+
+
 def _has_meaningful_lexical_overlap(query: str, document: str) -> bool:
     """Conservative lexical fallback for facet coverage when neural scorers are absent."""
     query_terms = {
-        token
+        _normalise_lexical_token(token)
         for token in tokenize(query)
         if len(token) > 2 and token not in _CONTENT_STOPWORDS
     }
     if not query_terms:
         return False
-    document_terms = set(tokenize(document))
+    document_terms = {
+        _normalise_lexical_token(token)
+        for token in tokenize(document)
+    }
     matched = len(query_terms & document_terms)
     minimum_matches = 1 if len(query_terms) == 1 else 2
     return matched >= minimum_matches and matched / len(query_terms) >= 0.15
