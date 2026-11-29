@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import modal
@@ -79,6 +80,21 @@ def create_modal_research_api(
     def start_research_job(request: ModalResearchRequest) -> JSONResponse:
         request_id = request.request_id or str(uuid4())
         try:
+            queued_event = {
+                "event_id": 1,
+                "type": "job_queued",
+                "title": "Research request queued",
+                "message": "Your research request has been accepted and is waiting for GPU capacity.",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            if progress_store is not None:
+                progress_store[request_id] = {
+                    "status": "queued",
+                    "stage": "Queued for GPU capacity",
+                    "events": [queued_event],
+                    "last_event_id": 1,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
             function_call = research_worker.spawn(request.question, request_id)
             job_id = str(function_call.object_id)
             initial_progress = {
@@ -88,10 +104,6 @@ def create_modal_research_api(
             }
             if progress_store is not None:
                 progress_store[job_id] = initial_progress
-                progress_store[request_id] = {
-                    "status": "queued",
-                    "stage": "Queued for GPU capacity",
-                }
             return JSONResponse(
                 status_code=202,
                 content={
@@ -111,72 +123,86 @@ def create_modal_research_api(
         if not re.fullmatch(r"[A-Za-z0-9._-]{3,128}", job_id):
             raise HTTPException(status_code=404, detail="Research job was not found.")
 
+        progress = progress_for(job_id)
+
+        def pending_response(status="running", stage=None, error=None):
+            latest = progress_for(job_id)
+            payload = {
+                "job_id": job_id,
+                "status": status,
+                "stage": stage or latest.get("stage") or "Research is running on the GPU",
+                "events": latest.get("events") or [],
+                "last_event_id": latest.get("last_event_id", 0),
+            }
+            if error:
+                payload["error"] = error
+            return payload
+
         function_call = load_call(job_id)
         try:
             result = function_call.get(timeout=0)
         except modal.exception.FunctionTimeoutError:
-            progress = progress_for(job_id)
-            request_id = progress.get("request_id")
+            latest = progress_for(job_id)
+            request_id = latest.get("request_id")
             if progress_store is not None and request_id:
+                previous = dict(progress_store.get(request_id, {}) or {})
+                updated_events = list(previous.get("events") or [])
+                next_event_id = int(previous.get("last_event_id") or 0) + 1
+                updated_events.append(
+                    {
+                        "event_id": next_event_id,
+                        "type": "worker_timeout",
+                        "title": "Research timed out",
+                        "message": "The GPU research task exceeded its execution timeout.",
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
                 progress_store[request_id] = {
+                    **previous,
                     "status": "failed",
                     "stage": "Research timed out",
                     "error": "The GPU research task exceeded its execution timeout.",
+                    "events": updated_events[-100:],
+                    "last_event_id": next_event_id,
                 }
-            return {
-                "job_id": job_id,
-                "status": "failed",
-                "stage": "Research timed out",
-                "error": "The GPU research task exceeded its execution timeout.",
-            }
+            return pending_response(
+                "failed",
+                "Research timed out",
+                "The GPU research task exceeded its execution timeout.",
+            )
         except modal.exception.TimeoutError:
-            progress = progress_for(job_id)
-            progress_status = progress.get("status")
+            latest = progress_for(job_id)
+            progress_status = latest.get("status")
             if progress_status == "failed":
-                return {
-                    "job_id": job_id,
-                    "status": "failed",
-                    "stage": progress.get("stage", "Research failed"),
-                    "error": progress.get("error", "The GPU research task failed."),
-                }
+                return pending_response(
+                    "failed",
+                    latest.get("stage", "Research failed"),
+                    latest.get("error", "The GPU research task failed."),
+                )
             if progress_status == "completed":
-                # The worker writes its completion marker just before Modal
-                # publishes the FunctionCall output. Keep polling until the
-                # actual report payload is available.
-                return {
-                    "job_id": job_id,
-                    "status": "running",
-                    "stage": "Finalising the completed research report",
-                }
-            return {
-                "job_id": job_id,
-                "status": progress_status if progress_status in {"queued", "running"} else "running",
-                "stage": progress.get("stage", "Research is running on the GPU"),
-            }
+                return pending_response(
+                    "running",
+                    "Finalising the completed research report",
+                )
+            return pending_response(
+                progress_status if progress_status in {"queued", "running"} else "running"
+            )
         except Exception as exc:
-            progress = progress_for(job_id)
-            progress_status = progress.get("status")
+            latest = progress_for(job_id)
+            progress_status = latest.get("status")
             if progress_status == "failed":
-                return {
-                    "job_id": job_id,
-                    "status": "failed",
-                    "stage": progress.get("stage", "Research failed"),
-                    "error": progress.get("error") or f"Research execution failed ({type(exc).__name__}).",
-                }
+                return pending_response(
+                    "failed",
+                    latest.get("stage", "Research failed"),
+                    latest.get("error") or f"Research execution failed ({type(exc).__name__}).",
+                )
             if progress_status == "completed":
-                return {
-                    "job_id": job_id,
-                    "status": "running",
-                    "stage": "Finalising the completed research report",
-                }
+                return pending_response(
+                    "running",
+                    "Finalising the completed research report",
+                )
             if progress_status in {"queued", "running"}:
-                # Do not convert a transient Modal control-plane error into a
-                # terminal failure while the worker is still making progress.
-                return {
-                    "job_id": job_id,
-                    "status": progress_status,
-                    "stage": progress.get("stage", "Research is running on the GPU"),
-                }
+                return pending_response(progress_status)
             raise HTTPException(
                 status_code=503,
                 detail="Modal temporarily could not check this research job. Please retry.",
@@ -192,15 +218,38 @@ def create_modal_research_api(
 
         progress = progress_for(job_id)
         request_id = progress.get("request_id")
+        completed_events = progress.get("events") or []
         if progress_store is not None and request_id:
+            previous = dict(progress_store.get(request_id, {}) or {})
+            completed_events = list(previous.get("events") or completed_events)
+            if not any(item.get("type") == "worker_completed" for item in completed_events):
+                next_event_id = int(previous.get("last_event_id") or 0) + 1
+                completed_events.append(
+                    {
+                        "event_id": next_event_id,
+                        "type": "worker_completed",
+                        "title": "GPU research completed",
+                        "message": "The research report is ready for delivery.",
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
             progress_store[request_id] = {
+                **previous,
                 "status": "completed",
                 "stage": "Research complete",
+                "events": completed_events[-100:],
+                "last_event_id": max(
+                    int(previous.get("last_event_id") or 0),
+                    max((int(item.get("event_id") or 0) for item in completed_events), default=0),
+                ),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
             }
         return {
             "job_id": job_id,
             "status": "completed",
             "stage": "Research complete",
+            "events": completed_events[-100:],
+            "last_event_id": max((int(item.get("event_id") or 0) for item in completed_events), default=0),
             "report": report.model_dump(mode="json"),
         }
 
