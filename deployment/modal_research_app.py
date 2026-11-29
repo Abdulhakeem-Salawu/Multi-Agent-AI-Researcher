@@ -158,14 +158,14 @@ def _get_research_graph():
         reranker = None
         # These compact retrieval models rerank the web-search candidate set;
         # they do not replace the main Qwen reasoning model.
-        if settings.reranker_enabled:
+        if dependencies.reranker_enabled:
             try:
                 semantic_scorer = SentenceTransformerSemanticScorer(
-                    settings.semantic_model_name,
+                    dependencies.semantic_model_name,
                     device="cuda",
                 )
                 reranker = SentenceTransformerCrossEncoder(
-                    settings.reranker_model_name,
+                    dependencies.reranker_model_name,
                     device="cuda",
                     batch_size=16,
                 )
