@@ -16,14 +16,14 @@ dependencies = [
   "pydantic>=2.8",
   "python-dotenv>=1.0",
   "google-cloud-firestore>=2.16",
-  "firebase-admin>=6.5",
+  "google-auth[requests]>=2.35",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.9", "httpx>=0.27"]
 benchmark = ["datasets>=3.0,<5.0"]
 cloud = ["modal>=1.6.4,<2.0"]
-gcp = ["google-cloud-firestore>=2.16", "firebase-admin>=6.5"]
+gcp = ["google-cloud-firestore>=2.16"]
 observability = [
   "prometheus-client>=0.21",
   "opentelemetry-api>=1.27",
