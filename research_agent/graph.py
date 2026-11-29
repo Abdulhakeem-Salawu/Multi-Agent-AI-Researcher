@@ -213,9 +213,9 @@ def _coerce_research_brief(
 
     # Required dimensions are contractual coverage targets. Add a facet for every
     # dimension that the planner did not map explicitly, rather than silently dropping it.
-    represented_labels = {re.sub(r"\\s+", " ", facet.label).strip().casefold() for facet in validated_facets}
+    represented_labels = {re.sub(r"\s+", " ", facet.label).strip().casefold() for facet in validated_facets}
     for index, dimension in enumerate(candidate.get("required_dimensions") or []):
-        label = re.sub(r"\\s+", " ", str(dimension)).strip()
+        label = re.sub(r"\s+", " ", str(dimension)).strip()
         key = label.casefold()
         if label and key not in represented_labels and len(validated_facets) < 8:
             validated_facets.append(
