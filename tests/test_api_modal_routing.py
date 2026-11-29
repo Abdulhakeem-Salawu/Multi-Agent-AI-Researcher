@@ -62,6 +62,11 @@ def test_api_queues_modal_job_and_persists_the_completed_report(tmp_path, monkey
     assert run_response.status_code == 200
     assert run_response.json()["run_id"] == 1
 
+    history = client.get("/runs")
+    assert history.status_code == 200
+    assert history.json()["items"][0]["run_id"] == 1
+    assert history.json()["items"][0]["question"] == "How does hybrid retrieval work?"
+
 
 def test_api_rejects_unknown_execution_backend(monkeypatch):
     monkeypatch.setenv("RESEARCH_EXECUTION_BACKEND", "not-a-backend")
