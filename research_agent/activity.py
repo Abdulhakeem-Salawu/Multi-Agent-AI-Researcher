@@ -32,6 +32,25 @@ def graph_activity_events(node_name: str, update: Any) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
 
     if node_name in {"planner", "gap_planner"}:
+        brief = update.get("research_brief") or {}
+        if isinstance(brief, dict) and brief.get("facets"):
+            events.append(
+                _event(
+                    "research_brief",
+                    "Research brief prepared",
+                    _excerpt(brief.get("objective") or "The research objectives have been structured.", 420),
+                    required_dimensions=(brief.get("required_dimensions") or [])[:8],
+                    facets=[
+                        {
+                            "facet_id": facet.get("facet_id"),
+                            "label": facet.get("label"),
+                            "objective": _excerpt(facet.get("objective"), 240),
+                        }
+                        for facet in (brief.get("facets") or [])[:8]
+                        if isinstance(facet, dict)
+                    ],
+                )
+            )
         tasks = update.get("tasks") or []
         for task in tasks:
             if not isinstance(task, dict):
@@ -95,6 +114,8 @@ def graph_activity_events(node_name: str, update: Any) -> list[dict[str, Any]]:
                         "url": str(item.get("url") or ""),
                         "excerpt": _excerpt(item.get("evidence_text") or item.get("content")),
                         "relevance_score": item.get("relevance_score"),
+                        "facet_ids": item.get("facet_ids") or [],
+                        "retrieval_components": item.get("retrieval_components") or {},
                     }
                 )
         events.append(
@@ -103,6 +124,7 @@ def graph_activity_events(node_name: str, update: Any) -> list[dict[str, Any]]:
                 "Evidence selected",
                 f"The agent ranked {len(sources)} source(s) for the report.",
                 sources=sources,
+                facet_coverage=update.get("facet_coverage") or [],
             )
         )
 
