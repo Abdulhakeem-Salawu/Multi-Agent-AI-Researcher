@@ -175,6 +175,15 @@ def _coerce_research_brief(
         raise TypeError("The research planner must return a JSON object or legacy JSON array.")
 
     candidate = dict(payload)
+    for field in ("required_dimensions", "constraints", "exclusions"):
+        values = candidate.get(field) or []
+        if isinstance(values, str):
+            values = [values]
+        candidate[field] = _unique_strings([str(value) for value in values])[:12]
+    candidate["objective"] = str(candidate.get("objective") or question)[:4000]
+    candidate["scope"] = str(candidate.get("scope") or "")[:1200]
+    if candidate.get("timeframe") is not None:
+        candidate["timeframe"] = str(candidate["timeframe"])[:120]
     raw_facets = candidate.get("facets") or []
     validated_facets: list[ResearchFacet] = []
     if isinstance(raw_facets, list):
@@ -1055,23 +1064,30 @@ def build_research_graph(
                 "targeted deterministic follow-up queries were used."
             )
 
-        if not planned:
-            planned.extend(
-                {
-                    "query": f"{item['claim']} independent evidence primary sources studies",
-                    "claim_ids": [item["claim_id"]],
-                    "facet_ids": [],
-                }
-                for item in unresolved
-            )
-            planned.extend(
-                {
-                    "query": f"{facet.label} {facet.objective} primary studies authoritative evidence",
-                    "claim_ids": [],
-                    "facet_ids": [facet.facet_id],
-                }
-                for facet in missing_facets
-            )
+        planned_claim_ids = {
+            claim_id for item in planned for claim_id in item.get("claim_ids", [])
+        }
+        planned_facet_ids = {
+            facet_id for item in planned for facet_id in item.get("facet_ids", [])
+        }
+        planned.extend(
+            {
+                "query": f"{item['claim']} independent evidence primary sources studies",
+                "claim_ids": [item["claim_id"]],
+                "facet_ids": [],
+            }
+            for item in unresolved
+            if item.get("claim_id") not in planned_claim_ids
+        )
+        planned.extend(
+            {
+                "query": f"{facet.label} {facet.objective} primary studies authoritative evidence",
+                "claim_ids": [],
+                "facet_ids": [facet.facet_id],
+            }
+            for facet in missing_facets
+            if facet.facet_id not in planned_facet_ids
+        )
 
         existing_queries = {query.casefold() for query in state.get("query_plan", [])}
         unique_plans: list[dict[str, Any]] = []
