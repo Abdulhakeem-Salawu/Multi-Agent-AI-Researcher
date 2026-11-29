@@ -215,14 +215,14 @@ function formatDate(value: string): string {
       </a>
 
       <div class="sidebar-label">WORKSPACE</div>
-      <button class="nav-item active" type="button">
+      <button class="nav-item" :class="{ active: activeView === 'workspace' }" type="button" @click="showWorkspace">
         <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
           <rect x="3" y="3" width="14" height="14" rx="3" stroke="currentColor" stroke-width="1.5"/>
           <path d="M6.5 7h7M6.5 10h7M6.5 13h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
         </svg>
         <span>Research workspace</span>
       </button>
-      <div class="nav-item nav-muted" aria-disabled="true">
+      <button class="nav-item nav-muted" :class="{ active: activeView === 'history' }" type="button" @click="openHistory">
         <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
           <path d="M4 5.5h12M4 10h12M4 14.5h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
           <circle cx="2.7" cy="5.5" r=".7" fill="currentColor"/>
@@ -230,8 +230,8 @@ function formatDate(value: string): string {
           <circle cx="2.7" cy="14.5" r=".7" fill="currentColor"/>
         </svg>
         <span>Run history</span>
-        <span class="soon-tag">SOON</span>
-      </div>
+        <span v-if="historyRuns.length" class="history-count">{{ historyRuns.length }}</span>
+      </button>
 
       <div class="sidebar-bottom">
         <div class="engine-card">
@@ -266,6 +266,7 @@ function formatDate(value: string): string {
       </header>
 
       <div class="page-content">
+        <template v-if="activeView === 'workspace'">
         <section class="intro-section">
           <div class="eyebrow"><span class="eyebrow-line"></span> EVIDENCE-GROUNDED INTELLIGENCE</div>
           <h1>Research beyond<br /><span>the first answer.</span></h1>
@@ -328,6 +329,77 @@ function formatDate(value: string): string {
             <strong>Your research is underway</strong>
             <p>{{ researchStage }}. This page checks for updates automatically and displays the report when the run completes.</p>
           </div>
+        </section>
+
+        <section v-if="activityEvents.length" class="activity-panel" aria-live="polite">
+          <div class="activity-panel-heading">
+            <div>
+              <div class="section-kicker">{{ isRunning ? "LIVE RESEARCH ACTIVITY" : "RESEARCH ACTIVITY" }}</div>
+              <h2>{{ isRunning ? "What the agents are finding" : "Investigation timeline" }}</h2>
+            </div>
+            <span class="activity-count">{{ activityEvents.length }} updates</span>
+          </div>
+          <ol class="activity-timeline">
+            <li
+              v-for="(event, index) in activityEvents"
+              :key="event.event_id ?? index"
+              class="activity-event"
+              :class="'activity-' + event.type"
+            >
+              <span class="activity-marker" aria-hidden="true"></span>
+              <div class="activity-event-body">
+                <div class="activity-event-topline">
+                  <strong>{{ event.title }}</strong>
+                  <time>{{ formatDate(event.created_at) }}</time>
+                </div>
+                <p>{{ event.message }}</p>
+                <div v-if="event.query" class="activity-query">
+                  <span>SEARCH</span>
+                  {{ event.query }}
+                </div>
+                <div v-if="event.sources?.length" class="activity-source-list">
+                  <a
+                    v-for="(source, sourceIndex) in event.sources"
+                    :key="source.source_id || source.url || sourceIndex"
+                    :href="source.url || undefined"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="activity-source"
+                  >
+                    <span v-if="source.source_id" class="activity-source-id">{{ source.source_id }}</span>
+                    <span class="activity-source-detail">
+                      <strong>{{ source.title || "Retrieved source" }}</strong>
+                      <small v-if="source.published_date">{{ source.published_date }}</small>
+                      <small v-if="source.excerpt">{{ source.excerpt }}</small>
+                    </span>
+                    <span v-if="source.url" class="activity-open">↗</span>
+                  </a>
+                </div>
+                <div v-if="event.preview" class="activity-preview">
+                  <span>INTERIM FINDINGS</span>
+                  <p>{{ event.preview }}</p>
+                </div>
+                <div v-if="event.claims?.length" class="activity-claim-list">
+                  <div v-for="(claim, claimIndex) in event.claims" :key="claim.claim_id || claimIndex">
+                    <span v-if="claim.claim_id">{{ claim.claim_id }}</span>
+                    {{ claim.claim }}
+                  </div>
+                </div>
+                <div v-if="event.status" class="activity-status">
+                  <span :class="'status-' + event.status">{{ event.status.replaceAll("_", " ") }}</span>
+                  <small v-if="event.confidence !== undefined && event.confidence !== null">
+                    {{ Math.round(event.confidence * 100) }}% verifier confidence
+                  </small>
+                </div>
+                <div v-if="event.issues?.length" class="activity-issues">
+                  <span v-for="(issue, issueIndex) in event.issues" :key="issueIndex">{{ issue }}</span>
+                </div>
+              </div>
+            </li>
+          </ol>
+          <p v-if="isRunning" class="activity-live-note">
+            New searches, sources and verification updates appear here as the agents complete them.
+          </p>
         </section>
 
         <section v-if="errorMessage" class="error-card" role="alert">
@@ -554,6 +626,62 @@ function formatDate(value: string): string {
             <span><i class="cap-dot"></i> Parallel research</span>
             <span><i class="cap-dot"></i> Source traceability</span>
             <span><i class="cap-dot"></i> Claim verification</span>
+          </div>
+        </section>
+        </template>
+
+        <section v-else class="history-view">
+          <div class="history-heading">
+            <div>
+              <div class="section-kicker">YOUR RESEARCH LIBRARY</div>
+              <h1>Run history</h1>
+              <p>Reopen completed investigations, revisit their sources and review the activity timeline.</p>
+            </div>
+            <button class="secondary-button" type="button" @click="startNewResearch">
+              <span>＋</span> New investigation
+            </button>
+          </div>
+
+          <div v-if="historyLoading" class="history-state">
+            <span class="button-spinner"></span>
+            Loading your saved research…
+          </div>
+          <div v-else-if="historyError" class="history-error" role="alert">
+            <strong>Could not load run history</strong>
+            <p>{{ historyError }}</p>
+            <button class="text-button" type="button" @click="openHistory">Try again</button>
+          </div>
+          <div v-else-if="historyRuns.length" class="history-list">
+            <article v-for="run in historyRuns" :key="run.run_id" class="history-item">
+              <div class="history-item-main">
+                <div class="history-item-meta">
+                  <span class="history-run-id">RUN #{{ run.run_id }}</span>
+                  <time>{{ formatDate(run.created_at) }}</time>
+                </div>
+                <h2>{{ run.question }}</h2>
+                <div class="history-item-stats">
+                  <span>{{ run.source_count }} sources</span>
+                  <span>{{ run.claim_count }} verified claims</span>
+                  <span>{{ run.research_rounds }} follow-up rounds</span>
+                </div>
+              </div>
+              <button
+                class="history-open-button"
+                type="button"
+                :disabled="loadingRunId !== null"
+                @click="openSavedRun(run)"
+              >
+                <span v-if="loadingRunId === run.run_id" class="button-spinner"></span>
+                {{ loadingRunId === run.run_id ? "Opening…" : "Open report" }}
+                <span v-if="loadingRunId !== run.run_id">↗</span>
+              </button>
+            </article>
+          </div>
+          <div v-else class="history-empty">
+            <div class="section-kicker">NO SAVED RUNS YET</div>
+            <h2>Your research reports will appear here.</h2>
+            <p>Once an investigation is complete, it is saved to your account so you can return to it later.</p>
+            <button class="primary-button" type="button" @click="startNewResearch">Start your first investigation</button>
           </div>
         </section>
 
