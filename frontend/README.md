@@ -68,3 +68,7 @@ The frontend is in a monorepo subdirectory, so the Netlify configuration sets:
 The pull request that contains the frontend is still on `feature/langgraph-foundation`; it is not merged into `main`. During initial Netlify setup, select `feature/langgraph-foundation` as the production branch so Netlify builds the committed frontend. You can switch the production branch to `main` after the PR is merged.
 
 Do not set a made-up API URL or put credentials in Netlify. A production build without `VITE_API_BASE_URL` renders the frontend and reports that the backend is not connected. Set `VITE_API_BASE_URL` only when the secure GCP API access endpoint is ready. The current GCP Cloud Run backend is private and must not be called directly from browser code without an authenticated gateway.
+
+## Google OAuth deployment variables
+
+Set `VITE_GOOGLE_OAUTH_CLIENT_ID` in the Netlify site's production, deploy-preview and branch-deploy build contexts. It is the public OAuth Web client ID used by Google Identity Services. After changing it, trigger a new deploy because environment-variable changes are only applied to subsequent builds. Set `VITE_API_BASE_URL` only after the GCP API URL has been deployed and verified.
