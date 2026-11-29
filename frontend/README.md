@@ -48,7 +48,7 @@ The backend defaults `FRONTEND_ORIGINS` to `http://localhost:5173,http://127.0.0
 - Report reviewer assessment and caveats
 - Run ID display for completed reports
 
-The backend currently executes a research request synchronously and returns the completed report. The loading state is therefore request-level, not a live stream of LangGraph node progress. Run history, streaming updates, authentication, and user feedback are future milestones.
+The backend currently executes a research request synchronously and returns the completed report. The loading state is therefore request-level, not a live stream of LangGraph node progress. Run history, streaming updates, and user feedback are future milestones. Google sign-in uses Google Identity Services; set `VITE_GOOGLE_OAUTH_CLIENT_ID` when configuring deployment.
 
 The frontend only talks to the FastAPI service. Keep Tavily, model-provider, Modal, and Langfuse credentials on the backend; never expose them through `VITE_*` variables.
 
