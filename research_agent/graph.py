@@ -401,7 +401,7 @@ def build_research_graph(
                         {
                             "user_question": question,
                             "maximum_search_queries": dependencies.max_queries,
-                            "maximum_facets": min(6, dependencies.max_queries),
+                            "maximum_facets": min(6, max(4, dependencies.max_queries)),
                             "planning_rules": [
                                 "Turn compound requests into distinct, answerable dimensions.",
                                 "Separate facts, evaluation criteria, feasibility and adoption when relevant.",
