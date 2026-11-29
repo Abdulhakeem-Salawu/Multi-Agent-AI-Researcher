@@ -2,6 +2,11 @@ name: Deploy GCP research API
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - feature/langgraph-foundation
+    paths:
+      - .github/workflows/deploy-gcp-api.yml
 
 permissions:
   contents: read
