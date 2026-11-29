@@ -10,6 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from research_agent.auth import require_firebase_user
+
+_auth_dependency = Depends(require_firebase_user)
 from research_agent.dependencies import ResearchSettings
 from research_agent.graph import build_default_graph
 from research_agent.modal_client import ModalResearchClient, ModalResearchError
@@ -72,7 +74,7 @@ def create_app() -> FastAPI:
         return Response(content=content, media_type=content_type)
 
     @app.post("/research")
-    def research(request: ResearchRequest, user: dict | None = Depends(require_firebase_user)) -> dict:
+    def research(request: ResearchRequest, user: dict | None = _auth_dependency) -> dict:
         thread_id = str(uuid4())
         backend = os.getenv("RESEARCH_EXECUTION_BACKEND", "local").strip().lower()
         if backend not in {"local", "modal"}:
