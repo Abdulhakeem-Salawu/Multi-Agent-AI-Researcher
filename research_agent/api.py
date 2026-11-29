@@ -9,9 +9,9 @@ from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from research_agent.auth import require_firebase_user
+from research_agent.auth import require_authenticated_user
 
-_auth_dependency = Depends(require_firebase_user)
+_auth_dependency = Depends(require_authenticated_user)
 from research_agent.dependencies import ResearchSettings
 from research_agent.graph import build_default_graph
 from research_agent.modal_client import ModalResearchClient, ModalResearchError
@@ -135,7 +135,7 @@ def create_app() -> FastAPI:
             ) from exc
 
     @app.get("/runs/{run_id}")
-    def get_run(run_id: int, user: dict | None = Depends(require_firebase_user)) -> dict:
+    def get_run(run_id: int, user: dict | None = Depends(require_authenticated_user)) -> dict:
         settings = ResearchSettings.from_environment()
         report = build_run_store(settings.database_path).get(run_id, owner_uid=(user or {}).get("uid"))
         if report is None:
