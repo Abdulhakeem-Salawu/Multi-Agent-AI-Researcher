@@ -9,7 +9,7 @@ The API is deployed as a private Cloud Run service in `us-central1`, colocated w
 - Storage: Firestore (`RESEARCH_STORAGE_BACKEND=firestore`)
 - Compute: 1 vCPU / 1 GiB, min instances 0, max instances 3
 - Request timeout: 900 seconds
-- Authentication: Cloud Run IAM required (private). Do not enable unauthenticated access until a user-authentication/rate-limiting layer is in place.
+- Authentication: Cloud Run accepts HTTP with application-level Google ID-token authentication on research routes; health remains public.
 
 ## Deploy
 
@@ -50,6 +50,6 @@ The Modal research service is deployed at:
 
 The **Deploy GCP research API** workflow creates a dedicated Modal proxy token on the first run using the existing GitHub Actions `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` credentials, stores the proxy token in GCP Secret Manager, grants the runtime service account access, and deploys the private Cloud Run API. It reuses the Secret Manager token on later runs. Do not print or commit the generated token.
 
-After running the IAM bootstrap script, open GitHub Actions and manually run **Deploy GCP research API**. The resulting Cloud Run service remains private (IAM-authenticated); do not enable unauthenticated access until a user-authentication/rate-limiting layer and the Netlify server-side proxy are in place.
+After running the IAM bootstrap script, open GitHub Actions and manually run **Deploy GCP research API**. The resulting Cloud Run service is HTTP-accessible at the platform level, but research endpoints require valid Google OAuth ID tokens. Health remains public. Configure budget alerts and consider abuse/rate limits before public launch.
 
 If the Modal app or function is renamed, update `MODAL_RESEARCH_URL` in `.github/workflows/deploy-gcp-api.yml` before deploying.
