@@ -14,6 +14,8 @@ def merge_verification_results(
 
 class ResearchState(TypedDict, total=False):
     question: str
+    research_brief: dict[str, Any]
+    facet_coverage: list[dict[str, Any]]
     max_queries: int
     max_results_per_query: int
     max_research_rounds: int
