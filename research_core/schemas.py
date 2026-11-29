@@ -34,7 +34,7 @@ class ResearchFacet(BaseModel):
 
 
 class ResearchBrief(BaseModel):
-    objective: str = Field(min_length=8, max_length=1000)
+    objective: str = Field(min_length=8, max_length=4000)
     scope: str = Field(default="", max_length=1200)
     timeframe: str | None = Field(default=None, max_length=120)
     required_dimensions: list[str] = Field(default_factory=list, max_length=12)
