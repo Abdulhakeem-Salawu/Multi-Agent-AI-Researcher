@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from difflib import SequenceMatcher
 from datetime import datetime, timezone
 from typing import Any
 
@@ -211,13 +212,39 @@ def _coerce_research_brief(
                 )
             )
 
-    # Required dimensions are contractual coverage targets. Add a facet for every
-    # dimension that the planner did not map explicitly, rather than silently dropping it.
-    represented_labels = {re.sub(r"\s+", " ", facet.label).strip().casefold() for facet in validated_facets}
+    # Required dimensions are contractual coverage targets. Match them against both
+    # facet labels and objectives so minor wording/morphology differences do not create
+    # duplicate facets (for example, "industry" versus "industrial").
+    def dimension_is_represented(dimension: str) -> bool:
+        tokens = [
+            token for token in re.findall(r"[a-z0-9]+", dimension.casefold())
+            if token not in {"and", "or", "of", "the"}
+        ]
+        if not tokens:
+            return True
+        for facet in validated_facets:
+            facet_tokens = re.findall(
+                r"[a-z0-9]+",
+                f"{facet.label} {facet.objective}".casefold(),
+            )
+            matches = all(
+                any(
+                    token == existing
+                    or (
+                        min(len(token), len(existing)) >= 6
+                        and SequenceMatcher(None, token, existing).ratio() >= 0.75
+                    )
+                    for existing in facet_tokens
+                )
+                for token in tokens
+            )
+            if matches:
+                return True
+        return False
+
     for index, dimension in enumerate(candidate.get("required_dimensions") or []):
         label = re.sub(r"\s+", " ", str(dimension)).strip()
-        key = label.casefold()
-        if label and key not in represented_labels and len(validated_facets) < 8:
+        if label and not dimension_is_represented(label) and len(validated_facets) < 8:
             validated_facets.append(
                 ResearchFacet(
                     facet_id=f"required-{index + 1}",
@@ -226,7 +253,6 @@ def _coerce_research_brief(
                     search_queries=[f"{question} {label}"],
                 )
             )
-            represented_labels.add(key)
 
     if not validated_facets:
         raise ValueError("The planner did not define any answerable research facets.")
@@ -491,7 +517,11 @@ def build_research_graph(
         brief_payload = state.get("research_brief") or {}
         brief = ResearchBrief.model_validate(brief_payload) if brief_payload else None
         facet_queries = {
-            facet.facet_id: " ".join([facet.label, facet.objective, *facet.search_queries])
+            facet.facet_id: (
+                " ".join(facet.search_queries)
+                if facet.search_queries
+                else " ".join([facet.label, facet.objective])
+            )
             for facet in (brief.facets if brief else [])
         }
         retrieval_limitations: list[str] = []
