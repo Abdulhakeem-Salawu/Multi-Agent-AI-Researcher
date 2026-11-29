@@ -4,7 +4,6 @@ import os
 from functools import lru_cache
 from typing import Any
 
-import firebase_admin
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from firebase_admin import auth as firebase_auth
@@ -13,8 +12,10 @@ _bearer = HTTPBearer(auto_error=False)
 
 
 @lru_cache(maxsize=1)
-def _firebase_app() -> firebase_admin.App:
+def _firebase_app():
     """Use Application Default Credentials (Cloud Run service identity in production)."""
+    import firebase_admin
+
     project_id = (
         os.getenv("FIREBASE_AUTH_PROJECT_ID")
         or os.getenv("GOOGLE_CLOUD_PROJECT")
@@ -54,6 +55,8 @@ def require_firebase_user(
         )
 
     try:
+        from firebase_admin import auth as firebase_auth
+
         decoded = firebase_auth.verify_id_token(
             credentials.credentials,
             app=_firebase_app(),
