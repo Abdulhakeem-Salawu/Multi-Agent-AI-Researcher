@@ -13,7 +13,8 @@ env:
   SERVICE_NAME: multi-agent-ai-researcher-api
   RUNTIME_SERVICE_ACCOUNT: research-api-runtime@pioneering-axe-233302.iam.gserviceaccount.com
   MODAL_RESEARCH_URL: https://hakeemsalawu3--multi-agent-ai-researcher-research-api.us-east.modal.run
-  FRONTEND_ORIGIN: https://multi-agent-ai-researcher-424q.netlify.app\n  GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
+  FRONTEND_ORIGIN: https://multi-agent-ai-researcher-424q.netlify.app
+  GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
 
 jobs:
   deploy:
