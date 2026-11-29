@@ -11,6 +11,16 @@ from .schemas import RetrievedHit, SearchHit
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_'-]*")
 _RRF_K = 60
+_CONTENT_STOPWORDS = frozenset(
+    {
+        "about", "after", "also", "among", "and", "are", "because", "been", "being",
+        "between", "both", "can", "could", "does", "each", "for", "from", "has", "have",
+        "how", "into", "its", "more", "most", "not", "only", "other", "over", "should",
+        "such", "than", "that", "the", "their", "them", "there", "these", "this", "those",
+        "through", "under", "using", "what", "when", "where", "which", "while", "with",
+        "within", "would",
+    }
+)
 
 
 class SemanticScorer(Protocol):
@@ -129,14 +139,43 @@ def _bm25_scores(query: str, hits: Sequence[SearchHit]) -> list[float]:
 
 
 def _normalise(values: list[float]) -> list[float]:
+    """Min-max scale unbounded lexical scores for ranking within one candidate set."""
     if not values:
         return []
     minimum, maximum = min(values), max(values)
     if maximum - minimum <= 1e-12:
-        # Provider scores are already calibrated to [0, 1]. Preserve their level
-        # when all are identical rather than fabricating a ranking difference.
         return [max(0.0, min(1.0, value)) for value in values]
     return [(value - minimum) / (maximum - minimum) for value in values]
+
+
+def _bounded_scores(values: Sequence[float], expected_count: int, scorer_name: str) -> list[float]:
+    """Validate model scores without destroying their absolute score levels."""
+    if len(values) != expected_count:
+        raise ValueError(
+            f"{scorer_name} returned {len(values)} scores for {expected_count} documents."
+        )
+    scores: list[float] = []
+    for value in values:
+        score = float(value)
+        if not math.isfinite(score):
+            raise ValueError(f"{scorer_name} returned a non-finite relevance score.")
+        scores.append(max(0.0, min(1.0, score)))
+    return scores
+
+
+def _has_meaningful_lexical_overlap(query: str, document: str) -> bool:
+    """Conservative lexical fallback for facet coverage when neural scorers are absent."""
+    query_terms = {
+        token
+        for token in tokenize(query)
+        if len(token) > 2 and token not in _CONTENT_STOPWORDS
+    }
+    if not query_terms:
+        return False
+    document_terms = set(tokenize(document))
+    matched = len(query_terms & document_terms)
+    minimum_matches = 1 if len(query_terms) == 1 else 2
+    return matched >= minimum_matches and matched / len(query_terms) >= 0.15
 
 
 def _rrf_scores(hits: list[RetrievedHit]) -> list[float]:
@@ -223,9 +262,17 @@ def rank_hits_detailed(
     semantic: list[float] = []
     rerank: list[float] = []
     if semantic_scorer is not None:
-        semantic = _normalise(semantic_scorer.score(question, documents))
+        semantic = _bounded_scores(
+            semantic_scorer.score(question, documents),
+            len(candidates),
+            "Semantic scorer",
+        )
     if reranker is not None:
-        rerank = _normalise(reranker.score(question, documents))
+        rerank = _bounded_scores(
+            reranker.score(question, documents),
+            len(candidates),
+            "Cross-encoder reranker",
+        )
 
     if mode == "bm25":
         weights = {"lexical": 0.85, "provider": 0.15}
@@ -245,28 +292,50 @@ def rank_hits_detailed(
         weights = {"lexical": 0.50, "provider": 0.25, "rrf": 0.25}
 
     facet_scores: dict[str, list[float]] = {}
+    facet_membership: list[set[str]] = [set() for _hit in candidates]
     for facet_id, facet_query in (facet_queries or {}).items():
         if not facet_query.strip():
             continue
-        if semantic_scorer is not None:
-            facet_scores[facet_id] = _normalise(semantic_scorer.score(facet_query, documents))
-        else:
-            facet_scores[facet_id] = _normalise(_bm25_scores(facet_query, candidates))
 
-    # Search provenance is not itself proof of facet relevance. Coverage is
-    # assigned only when lexical/semantic facet scoring supports the match.
-    facet_membership: list[set[str]] = [set() for _hit in candidates]
-    for facet_id, scores in facet_scores.items():
-        ranked_indices = sorted(range(len(scores)), key=lambda index: (-scores[index], index))
-        threshold = max(0.20, (scores[ranked_indices[0]] * 0.65)) if ranked_indices else 1.0
-        for index, value in enumerate(scores):
-            if value >= threshold:
+        facet_semantic: list[float] = []
+        facet_rerank: list[float] = []
+        if semantic_scorer is not None:
+            facet_semantic = _bounded_scores(
+                semantic_scorer.score(facet_query, documents),
+                len(candidates),
+                f"Semantic scorer for facet {facet_id}",
+            )
+        if reranker is not None:
+            facet_rerank = _bounded_scores(
+                reranker.score(facet_query, documents),
+                len(candidates),
+                f"Cross-encoder reranker for facet {facet_id}",
+            )
+
+        if facet_semantic and facet_rerank:
+            scores = [
+                (semantic_score + rerank_score) / 2.0
+                for semantic_score, rerank_score in zip(facet_semantic, facet_rerank)
+            ]
+        elif facet_semantic:
+            scores = facet_semantic
+        elif facet_rerank:
+            scores = facet_rerank
+        else:
+            scores = _normalise(_bm25_scores(facet_query, candidates))
+        facet_scores[facet_id] = scores
+
+        for index, score in enumerate(scores):
+            semantic_match = bool(facet_semantic) and facet_semantic[index] >= 0.60
+            reranker_match = bool(facet_rerank) and facet_rerank[index] >= 0.55
+            lexical_match = _has_meaningful_lexical_overlap(
+                facet_query,
+                documents[index],
+            )
+            # These are conservative retrieval heuristics, not calibrated truth
+            # probabilities. Search-query provenance alone never marks coverage.
+            if semantic_match or reranker_match or lexical_match:
                 facet_membership[index].add(facet_id)
-        # Always retain the strongest two candidates for each planned facet.
-        if ranked_indices and scores[ranked_indices[0]] > 0.10:
-            for index in ranked_indices[: min(2, len(ranked_indices))]:
-                if scores[index] > 0.10:
-                    facet_membership[index].add(facet_id)
 
     base_scores: list[float] = []
     components_list: list[dict[str, float]] = []
