@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from contextlib import asynccontextmanager
-from typing import Callable
+from collections.abc import Callable
 from uuid import uuid4
 
 import modal
@@ -115,7 +115,7 @@ def create_modal_research_api(
                 "status": progress.get("status", "running"),
                 "stage": progress.get("stage", "Research is running on the GPU"),
             }
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - worker failures must be reported as job failures
             progress = progress_for(job_id)
             request_id = progress.get("request_id")
             if progress_store is not None and request_id:
