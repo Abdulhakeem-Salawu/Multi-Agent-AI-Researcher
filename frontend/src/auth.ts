@@ -11,7 +11,7 @@ declare global { interface Window { google?: GoogleIdentity; } }
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_OAUTH_CLIENT_ID || "";
 const SESSION_KEY = "researcher_google_id_token";
 const callbacks = new Set<(token: string | null) => void>();
-let currentToken: string | null = sessionStorage.getItem(SESSION_KEY);
+let tokenValue: string | null = sessionStorage.getItem(SESSION_KEY);
 let expiryTimer: number | undefined;
 
 function tokenExpiry(token: string): number {
@@ -21,14 +21,14 @@ function tokenExpiry(token: string): number {
   } catch { return 0; }
 }
 function clearExpiredToken(): void {
-  if (currentToken && tokenExpiry(currentToken) <= Date.now()) {
-    currentToken = null;
+  if (tokenValue && tokenExpiry(currentToken) <= Date.now()) {
+    tokenValue = null;
     sessionStorage.removeItem(SESSION_KEY);
   }
 }
-function emit(): void { callbacks.forEach((callback) => callback(currentToken)); }
+function emit(): void { callbacks.forEach((callback) => callback(tokenValue)); }
 function setToken(token: string): void {
-  currentToken = token;
+  tokenValue = token;
   sessionStorage.setItem(SESSION_KEY, token);
   if (expiryTimer) window.clearTimeout(expiryTimer);
   const expiresAt = tokenExpiry(token);
@@ -36,7 +36,7 @@ function setToken(token: string): void {
   emit();
 }
 export function isAuthConfigured(): boolean { return Boolean(CLIENT_ID); }
-export function currentToken(): string | null { clearExpiredToken(); return currentToken; }
+export function currentToken(): string | null { clearExpiredToken(); return tokenValue; }
 export function onAuthState(callback: (token: string | null) => void): () => void {
   clearExpiredToken();
   callbacks.add(callback);
@@ -44,7 +44,7 @@ export function onAuthState(callback: (token: string | null) => void): () => voi
   return () => callbacks.delete(callback);
 }
 export function signOutUser(): void {
-  currentToken = null;
+  tokenValue = null;
   sessionStorage.removeItem(SESSION_KEY);
   if (expiryTimer) window.clearTimeout(expiryTimer);
   window.google?.accounts.id.disableAutoSelect();
