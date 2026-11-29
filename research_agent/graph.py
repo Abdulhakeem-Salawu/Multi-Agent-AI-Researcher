@@ -456,17 +456,42 @@ def build_research_graph(
                 ),
             )
         ]
-        ranked = rank_hits(
-            state["question"],
-            raw_hits,
-            top_k=dependencies.max_evidence_sources,
-            mode=dependencies.retrieval_mode,
-        )
+        brief_payload = state.get("research_brief") or {}
+        brief = ResearchBrief.model_validate(brief_payload) if brief_payload else None
+        facet_queries = {
+            facet.facet_id: " ".join([facet.label, facet.objective, *facet.search_queries])
+            for facet in (brief.facets if brief else [])
+        }
+        retrieval_limitations: list[str] = []
+        try:
+            ranked = rank_hits_detailed(
+                state["question"],
+                raw_hits,
+                top_k=dependencies.max_evidence_sources,
+                mode=dependencies.retrieval_mode,
+                semantic_scorer=dependencies.semantic_scorer,
+                reranker=dependencies.reranker,
+                facet_queries=facet_queries,
+            )
+        except Exception as exc:  # noqa: BLE001 - retain a safe lexical/provider fallback.
+            retrieval_limitations.append(
+                f"Semantic retrieval/reranking failed ({type(exc).__name__}); "
+                "lexical and provider-score ranking was used."
+            )
+            ranked = rank_hits_detailed(
+                state["question"],
+                raw_hits,
+                top_k=dependencies.max_evidence_sources,
+                mode=dependencies.retrieval_mode,
+                facet_queries=facet_queries,
+            )
 
         source_map: dict[str, str] = {}
         ranked_results: list[dict[str, Any]] = []
         sources: list[dict[str, Any]] = []
-        for index, (hit, score) in enumerate(ranked, start=1):
+        for index, ranked_item in enumerate(ranked, start=1):
+            hit = ranked_item.hit
+            score = ranked_item.score
             source_id = f"S{index}"
             evidence_text = (hit.raw_content or hit.content).strip()
             source_map[source_id] = evidence_text
@@ -475,6 +500,8 @@ def build_research_graph(
                     **hit.model_dump(mode="json"),
                     "source_id": source_id,
                     "relevance_score": round(score, 6),
+                    "facet_ids": ranked_item.facet_ids,
+                    "retrieval_components": ranked_item.components,
                     "evidence_text": evidence_text,
                 }
             )
@@ -487,13 +514,16 @@ def build_research_graph(
                     published_date=hit.published_date,
                     retrieved_at=hit.retrieved_at,
                     search_score=hit.score,
-                    relevance_score=max(0.0, score),
+                    relevance_score=max(0.0, min(1.0, score)),
                     retrieved_excerpt=evidence_text[:1200],
+                    facet_ids=ranked_item.facet_ids,
+                    retrieval_components=ranked_item.components,
                 ).model_dump(mode="json")
             )
 
         limitations = list(state.get("limitations", []))
         limitations.extend(state.get("planning_errors", []))
+        limitations.extend(retrieval_limitations)
         if state.get("search_errors"):
             limitations.append(
                 f"{len(state['search_errors'])} of {state.get('total_research_tasks', 0)} research tasks failed; "
@@ -507,10 +537,35 @@ def build_research_graph(
                 "assessed consistently."
             )
 
+        coverage: list[dict[str, Any]] = []
+        for facet in (brief.facets if brief else []):
+            matching_sources = [
+                source for source in ranked_results
+                if facet.facet_id in source.get("facet_ids", [])
+            ]
+            coverage.append(
+                ResearchFacetCoverage(
+                    facet_id=facet.facet_id,
+                    label=facet.label,
+                    status="covered" if matching_sources else "missing",
+                    source_count=len(matching_sources),
+                ).model_dump(mode="json")
+            )
+        if coverage and any(item["status"] == "missing" for item in coverage):
+            missing_labels = [
+                item["label"] for item in coverage if item["status"] == "missing"
+            ]
+            limitations.append(
+                "The retrieved evidence does not yet cover every planned research dimension: "
+                + ", ".join(missing_labels)
+                + "."
+            )
+
         return {
             "ranked_results": ranked_results,
             "sources": sources,
             "source_map": source_map,
+            "facet_coverage": coverage,
             "limitations": _unique_strings(limitations),
         }
 
@@ -545,8 +600,16 @@ def build_research_graph(
                     "Do not invent facts, dates, quotations, or URLs. Distinguish evidence from inference, "
                     "surface disagreements, and explicitly state when the evidence is insufficient.",
                     f"Research question: {state['question']}\n\n"
+                    + "Research brief and required dimensions:\n"
+                    + json.dumps(state.get("research_brief") or {}, ensure_ascii=False)
+                    + "\n\nFacet evidence coverage:\n"
+                    + json.dumps(state.get("facet_coverage") or [], ensure_ascii=False)
+                    + "\n\nRetrieved evidence:\n"
                     + "\n\n".join(evidence_blocks)
-                    + "\n\nWrite a structured, balanced answer with concise analysis.",
+                    + "\n\nWrite a structured answer that directly satisfies the original question. "
+                    "Address every required dimension explicitly, do not drift into adjacent topics, "
+                    "and identify missing dimensions rather than pretending they were answered. "
+                    "Cite factual statements with the exact source IDs.",
                     temperature=0.1,
                 ).strip()
                 if not answer:
@@ -1099,6 +1162,11 @@ def build_research_graph(
             report_review=ReportReview.model_validate(state.get("report_review", {})),
             limitations=state.get("limitations", []),
             query_plan=state.get("query_plan", []),
+            research_brief=state.get("research_brief") or None,
+            facet_coverage=[
+                ResearchFacetCoverage.model_validate(item)
+                for item in state.get("facet_coverage", [])
+            ],
             research_rounds=int(state.get("research_round", 0)),
         )
         if dependencies.store:
