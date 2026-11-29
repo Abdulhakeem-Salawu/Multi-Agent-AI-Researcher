@@ -9,6 +9,7 @@ on:
     paths:
       - .github/workflows/deploy-gcp-api.yml
       - deployment/bootstrap_gcp_iam.sh
+      - .python-version
 
 permissions:
   contents: read
