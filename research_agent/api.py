@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from contextlib import asynccontextmanager
 from uuid import uuid4
@@ -20,6 +21,8 @@ from research_core.schemas import ResearchReport
 from research_core.storage import build_run_store
 from research_observability.metrics import prometheus_payload, track_research_run
 from research_observability.tracing import flush_telemetry, observation
+
+logger = logging.getLogger(__name__)
 
 
 class ResearchRequest(BaseModel):
@@ -101,6 +104,14 @@ def create_app() -> FastAPI:
                     modal_call_id=modal_call_id,
                     status="queued",
                     stage=stage,
+                )
+                logger.info(
+                    "Research job submitted to Modal",
+                    extra={
+                        "research_job_id": job_id,
+                        "modal_call_id": modal_call_id,
+                        "research_job_status": "queued",
+                    },
                 )
                 return JSONResponse(
                     status_code=202,
@@ -218,22 +229,58 @@ def create_app() -> FastAPI:
             remote_job = ModalResearchClient.from_environment().get_research_job(str(modal_call_id))
         except ModalResearchError as exc:
             # A transient status-check failure must not mark a healthy GPU run as failed.
+            logger.warning(
+                "Modal research status check failed",
+                extra={
+                    "research_job_id": job_id,
+                    "modal_call_id": str(modal_call_id),
+                    "research_error_type": type(exc).__name__,
+                    "research_error": str(exc),
+                },
+            )
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
         remote_status = remote_job["status"]
         stage = str(remote_job.get("stage") or "Research is running on the GPU")
+        logger.info(
+            "Modal research job status received",
+            extra={
+                "research_job_id": job_id,
+                "modal_call_id": str(modal_call_id),
+                "research_job_status": remote_status,
+                "research_stage": stage,
+            },
+        )
         if remote_status in {"queued", "running"}:
             store.update_job(job_id, status=remote_status, stage=stage)
             return {"job_id": job_id, "status": remote_status, "stage": stage}
 
         if remote_status == "failed":
             error = str(remote_job.get("error") or "The Modal research job failed.")
+            logger.error(
+                "Modal research worker reported a terminal failure",
+                extra={
+                    "research_job_id": job_id,
+                    "modal_call_id": str(modal_call_id),
+                    "research_job_status": "failed",
+                    "research_error": error,
+                },
+            )
             store.update_job(job_id, status="failed", stage=stage, error=error)
             return {"job_id": job_id, "status": "failed", "stage": stage, "error": error}
 
         try:
             report_model = ResearchReport.model_validate(remote_job.get("report"))
             run_id = store.save(report_model, owner_uid=owner_uid)
+            logger.info(
+                "Research report persisted to storage",
+                extra={
+                    "research_job_id": job_id,
+                    "research_run_id": run_id,
+                    "research_source_count": len(report_model.sources),
+                    "research_claim_count": len(report_model.claim_verifications),
+                },
+            )
             store.update_job(
                 job_id,
                 status="completed",
@@ -250,8 +297,16 @@ def create_app() -> FastAPI:
                 "report": report,
             }
         except (RuntimeError, ValueError) as exc:
+            logger.exception(
+                "Completed research report could not be persisted",
+                extra={"research_job_id": job_id, "modal_call_id": str(modal_call_id)},
+            )
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except Exception as exc:
+            logger.exception(
+                "Completed research report could not be persisted",
+                extra={"research_job_id": job_id, "modal_call_id": str(modal_call_id)},
+            )
             raise HTTPException(
                 status_code=502,
                 detail=f"Could not persist the completed research report ({type(exc).__name__}).",
