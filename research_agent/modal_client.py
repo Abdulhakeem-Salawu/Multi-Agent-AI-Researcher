@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 from pydantic import ValidationError
@@ -72,47 +72,103 @@ class ModalResearchClient:
     def research_url(self) -> str:
         return f"{self.base_url.rstrip('/')}/v1/research"
 
-    def run_research(self, question: str, request_id: str) -> dict:
-        """Call Modal once and validate its response against the public report schema.
+    @property
+    def jobs_url(self) -> str:
+        return f"{self.base_url.rstrip('/')}/v1/research/jobs"
 
-        The client intentionally does not retry: repeating a timed-out long-running
-        research request could start a duplicate GPU workload.
-        """
+    def _headers(self, request_id: str | None = None) -> dict[str, str]:
         headers = {
+            "Accept": "application/json",
             "Content-Type": "application/json",
             "Modal-Key": self.proxy_token_id,
             "Modal-Secret": self.proxy_token_secret,
-            "X-Research-Run-ID": request_id,
         }
+        if request_id:
+            headers["X-Research-Run-ID"] = request_id
+        return headers
+
+    @staticmethod
+    def _json(response: httpx.Response, *, operation: str) -> dict:
+        if response.is_error:
+            raise ModalResearchError(
+                f"The Modal research service returned HTTP {response.status_code} during {operation}."
+            )
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise ModalResearchError(
+                f"The Modal research service returned invalid JSON during {operation}."
+            ) from exc
+        if not isinstance(payload, dict):
+            raise ModalResearchError(
+                f"The Modal research service returned an invalid response during {operation}."
+            )
+        return payload
+
+    def _request_error(self, exc: httpx.HTTPError, *, operation: str) -> ModalResearchError:
+        if isinstance(exc, httpx.TimeoutException):
+            return ModalResearchError(
+                f"The Modal service timed out while {operation}. The remote job may still be running."
+            )
+        return ModalResearchError(
+            f"Could not reach the Modal research service during {operation} ({type(exc).__name__})."
+        )
+
+    def start_research_job(self, question: str, request_id: str) -> dict:
+        """Start a durable Modal FunctionCall and return without waiting for inference."""
+        try:
+            response = httpx.post(
+                self.jobs_url,
+                headers=self._headers(request_id),
+                json={"question": question, "request_id": request_id},
+                timeout=httpx.Timeout(30.0, connect=15.0),
+            )
+        except httpx.HTTPError as exc:
+            raise self._request_error(exc, operation="starting the research job") from exc
+
+        payload = self._json(response, operation="starting the research job")
+        job_id = payload.get("job_id")
+        if not isinstance(job_id, str) or not job_id.strip():
+            raise ModalResearchError("The Modal service did not return a research job ID.")
+        return payload
+
+    def get_research_job(self, job_id: str) -> dict:
+        """Read the current remote job state without waiting for its completion."""
+        encoded_job_id = quote(job_id, safe="")
+        try:
+            response = httpx.get(
+                f"{self.jobs_url}/{encoded_job_id}",
+                headers=self._headers(),
+                timeout=httpx.Timeout(15.0, connect=10.0),
+            )
+        except httpx.HTTPError as exc:
+            raise self._request_error(exc, operation="checking research progress") from exc
+
+        payload = self._json(response, operation="checking research progress")
+        if payload.get("status") not in {"queued", "running", "completed", "failed"}:
+            raise ModalResearchError("The Modal service returned an unknown research-job status.")
+        return payload
+
+    def run_research(self, question: str, request_id: str) -> dict:
+        """Legacy synchronous call retained for compatibility and smoke tests.
+
+        This client intentionally does not retry: repeating a timed-out long-running
+        research request could start a duplicate GPU workload.
+        """
         try:
             response = httpx.post(
                 self.research_url,
-                headers=headers,
+                headers=self._headers(request_id),
                 json={"question": question, "request_id": request_id},
                 timeout=httpx.Timeout(
                     self.timeout_seconds,
                     connect=min(self.timeout_seconds, 15.0),
                 ),
             )
-        except httpx.TimeoutException as exc:
-            raise ModalResearchError(
-                "The Modal research request timed out. Check the Modal run before submitting it again."
-            ) from exc
         except httpx.HTTPError as exc:
-            raise ModalResearchError(
-                f"Could not reach the Modal research service ({type(exc).__name__})."
-            ) from exc
+            raise self._request_error(exc, operation="running research") from exc
 
-        if response.is_error:
-            raise ModalResearchError(
-                f"The Modal research service returned HTTP {response.status_code}."
-            )
-
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise ModalResearchError("The Modal research service returned invalid JSON.") from exc
-
+        payload = self._json(response, operation="running research")
         try:
             report = ResearchReport.model_validate(payload)
         except (ValidationError, TypeError) as exc:

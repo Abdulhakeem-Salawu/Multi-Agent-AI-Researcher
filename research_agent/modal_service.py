@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import re
 from contextlib import asynccontextmanager
+from typing import Callable
 from uuid import uuid4
 
+import modal
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from research_core.schemas import ResearchReport
-from research_observability.metrics import track_research_run
-from research_observability.tracing import flush_telemetry, observation
+from research_observability.tracing import flush_telemetry
 
 
 class ModalResearchRequest(BaseModel):
@@ -23,11 +25,14 @@ class ModalResearchRequest(BaseModel):
 
 
 def create_modal_research_api(
-    graph: object,
+    research_worker: object,
     *,
     model_id: str,
+    progress_store=None,
+    call_loader: Callable | None = None,
 ) -> FastAPI:
-    """Create the HTTP surface served by Modal; the graph/model are container-scoped."""
+    """Create a lightweight HTTP API that delegates work to durable Modal FunctionCalls."""
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
@@ -35,10 +40,26 @@ def create_modal_research_api(
 
     api = FastAPI(
         title="Multi-Agent AI Researcher - Modal runtime",
-        version="0.1.0",
-        description="Private GPU-backed research execution API.",
+        version="0.2.0",
+        description="Private asynchronous GPU-backed research execution API.",
         lifespan=lifespan,
     )
+
+    def progress_for(job_id: str) -> dict:
+        if progress_store is None:
+            return {}
+        metadata = progress_store.get(job_id, {}) or {}
+        request_id = metadata.get("request_id")
+        if not request_id:
+            return metadata
+        return progress_store.get(request_id, {}) or metadata
+
+    def load_call(job_id: str):
+        loader = call_loader or modal.FunctionCall.from_id
+        try:
+            return loader(job_id)
+        except Exception as exc:
+            raise HTTPException(status_code=404, detail="Research job was not found.") from exc
 
     @api.get("/health")
     def health() -> dict[str, str]:
@@ -48,31 +69,96 @@ def create_modal_research_api(
             "model": model_id,
         }
 
-    @api.post("/v1/research")
-    def research(request: ModalResearchRequest) -> JSONResponse:
+    @api.post("/v1/research/jobs", status_code=202)
+    def start_research_job(request: ModalResearchRequest) -> JSONResponse:
         request_id = request.request_id or str(uuid4())
         try:
-            with track_research_run("modal_api"), observation(
-                "research.run",
-                metadata={
-                    "research.entrypoint": "modal_api",
-                    "research.run_id": request_id,
-                    "research.model_id": model_id,
+            function_call = research_worker.spawn(request.question, request_id)
+            job_id = str(function_call.object_id)
+            initial_progress = {
+                "request_id": request_id,
+                "status": "queued",
+                "stage": "Queued for GPU capacity",
+            }
+            if progress_store is not None:
+                progress_store[job_id] = initial_progress
+                progress_store[request_id] = {
+                    "status": "queued",
+                    "stage": "Queued for GPU capacity",
+                }
+            return JSONResponse(
+                status_code=202,
+                content={
+                    "job_id": job_id,
+                    "status": "queued",
+                    "stage": "Queued for GPU capacity",
                 },
-            ) as span:
-                result = graph.invoke(
-                    {"question": request.question},
-                    config={"configurable": {"thread_id": request_id}},
-                )
-                report = ResearchReport.model_validate(result["report"])
-                if hasattr(span, "update"):
-                    span.update(
-                        output={
-                            "source_count": len(report.sources),
-                            "claim_count": len(report.claim_verifications),
-                            "research_rounds": report.research_rounds,
-                        }
-                    )
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Could not start the Modal research job ({type(exc).__name__}).",
+            ) from exc
+
+    @api.get("/v1/research/jobs/{job_id}")
+    def get_research_job(job_id: str) -> dict:
+        if not re.fullmatch(r"[A-Za-z0-9._-]{3,128}", job_id):
+            raise HTTPException(status_code=404, detail="Research job was not found.")
+
+        function_call = load_call(job_id)
+        try:
+            result = function_call.get(timeout=0)
+        except modal.exception.TimeoutError:
+            progress = progress_for(job_id)
+            return {
+                "job_id": job_id,
+                "status": progress.get("status", "running"),
+                "stage": progress.get("stage", "Research is running on the GPU"),
+            }
+        except Exception as exc:
+            progress = progress_for(job_id)
+            request_id = progress.get("request_id")
+            if progress_store is not None and request_id:
+                progress_store[request_id] = {
+                    "status": "failed",
+                    "stage": "Research failed",
+                }
+            return {
+                "job_id": job_id,
+                "status": "failed",
+                "stage": "Research failed",
+                "error": f"Research execution failed ({type(exc).__name__}).",
+            }
+
+        try:
+            report = ResearchReport.model_validate(result)
+        except (ValidationError, TypeError) as exc:
+            raise HTTPException(
+                status_code=502,
+                detail="The Modal worker returned a report that does not match ResearchReport.",
+            ) from exc
+
+        progress = progress_for(job_id)
+        request_id = progress.get("request_id")
+        if progress_store is not None and request_id:
+            progress_store[request_id] = {
+                "status": "completed",
+                "stage": "Research complete",
+            }
+        return {
+            "job_id": job_id,
+            "status": "completed",
+            "stage": "Research complete",
+            "report": report.model_dump(mode="json"),
+        }
+
+    @api.post("/v1/research")
+    def research(request: ModalResearchRequest) -> JSONResponse:
+        """Legacy synchronous endpoint retained for existing integrations."""
+        request_id = request.request_id or str(uuid4())
+        try:
+            payload = research_worker.remote(request.question, request_id)
+            report = ResearchReport.model_validate(payload)
             return JSONResponse(
                 content=report.model_dump(mode="json"),
                 headers={"X-Research-Run-ID": request_id},

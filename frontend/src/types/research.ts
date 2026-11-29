@@ -10,6 +10,21 @@ export type ClaimAuditStatus =
   | "needs_review"
   | "candidate_supported";
 
+export type ResearchJobStatus =
+  | "starting"
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed";
+
+export interface ResearchJobResponse {
+  job_id: string;
+  status: ResearchJobStatus;
+  stage?: string;
+  error?: string;
+  report?: ResearchReport;
+}
+
 export interface EvidenceSpan {
   source_id: string;
   quote: string;

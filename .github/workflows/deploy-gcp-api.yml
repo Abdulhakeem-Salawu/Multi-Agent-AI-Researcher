@@ -10,6 +10,11 @@ on:
       - .github/workflows/deploy-gcp-api.yml
       - deployment/bootstrap_gcp_iam.sh
       - .python-version
+      - research_agent/**
+      - research_core/**
+      - research_observability/**
+      - pyproject.toml
+      - requirements.txt
 
 permissions:
   contents: read

@@ -1,36 +1,117 @@
 from __future__ import annotations
 
+import modal
 from fastapi.testclient import TestClient
 
 from research_agent.modal_service import create_modal_research_api
 
 
-class FakeGraph:
-    def __init__(self):
+REPORT = {
+    "question": "How does evidence verification work?",
+    "answer": "A tested answer.",
+    "sources": [],
+    "claims": [],
+    "claim_verifications": [],
+    "report_review": {"status": "not_run"},
+    "limitations": [],
+    "query_plan": ["test query"],
+    "research_rounds": 0,
+    "run_id": None,
+    "created_at": "2026-11-28T12:00:00Z",
+}
+
+
+class FakeCall:
+    object_id = "fc-test-call-123"
+
+    def __init__(self, result=REPORT, *, pending=False):
+        self.result = result
+        self.pending = pending
+        self.timeout_seen = None
+
+    def get(self, timeout=None):
+        self.timeout_seen = timeout
+        if self.pending:
+            raise modal.exception.TimeoutError("Still running")
+        return self.result
+
+
+class FakeWorker:
+    def __init__(self, *, pending=False):
         self.calls = []
+        self.call = FakeCall(pending=pending)
 
-    def invoke(self, state, *, config):
-        self.calls.append((state, config))
-        return {
-            "report": {
-                "question": state["question"],
-                "answer": "A tested answer.",
-                "sources": [],
-                "claims": [],
-                "claim_verifications": [],
-                "report_review": {"status": "not_run"},
-                "limitations": [],
-                "query_plan": ["test query"],
-                "research_rounds": 0,
-                "run_id": None,
-                "created_at": "2026-11-28T12:00:00Z",
-            }
-        }
+    def spawn(self, question, request_id):
+        self.calls.append((question, request_id))
+        return self.call
+
+    def remote(self, question, request_id):
+        self.calls.append((question, request_id))
+        return REPORT
 
 
-def test_modal_research_api_executes_graph_and_returns_run_id_header():
-    graph = FakeGraph()
-    client = TestClient(create_modal_research_api(graph, model_id="Qwen/Qwen3-1.7B"))
+def test_modal_research_api_starts_and_polls_a_durable_function_call():
+    worker = FakeWorker()
+    progress_store = {}
+    client = TestClient(
+        create_modal_research_api(
+            worker,
+            model_id="Qwen/Qwen3-1.7B",
+            progress_store=progress_store,
+            call_loader=lambda job_id: worker.call,
+        )
+    )
+
+    started = client.post(
+        "/v1/research/jobs",
+        json={
+            "question": "How does evidence verification work?",
+            "request_id": "gcp-run-12345678",
+        },
+    )
+
+    assert started.status_code == 202
+    assert started.json()["job_id"] == "fc-test-call-123"
+    assert started.json()["status"] == "queued"
+    assert worker.calls[0][0] == "How does evidence verification work?"
+    assert progress_store["fc-test-call-123"]["request_id"] == "gcp-run-12345678"
+
+    completed = client.get("/v1/research/jobs/fc-test-call-123")
+
+    assert completed.status_code == 200
+    assert completed.json()["status"] == "completed"
+    assert completed.json()["report"]["answer"] == "A tested answer."
+    assert worker.call.timeout_seen == 0
+
+
+def test_modal_research_api_returns_real_running_stage():
+    worker = FakeWorker(pending=True)
+    progress_store = {
+        "fc-test-call-123": {"request_id": "gcp-run-12345678"},
+        "gcp-run-12345678": {
+            "status": "running",
+            "stage": "Verifying claims against source evidence",
+        },
+    }
+    client = TestClient(
+        create_modal_research_api(
+            worker,
+            model_id="Qwen/Qwen3-1.7B",
+            progress_store=progress_store,
+            call_loader=lambda job_id: worker.call,
+        )
+    )
+
+    response = client.get("/v1/research/jobs/fc-test-call-123")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "running"
+    assert response.json()["stage"] == "Verifying claims against source evidence"
+
+
+def test_modal_research_api_preserves_the_legacy_synchronous_endpoint():
+    worker = FakeWorker()
+    client = TestClient(create_modal_research_api(worker, model_id="Qwen/Qwen3-1.7B"))
 
     response = client.post(
         "/v1/research",
@@ -43,12 +124,10 @@ def test_modal_research_api_executes_graph_and_returns_run_id_header():
     assert response.status_code == 200
     assert response.headers["x-research-run-id"] == "gcp-run-12345678"
     assert response.json()["answer"] == "A tested answer."
-    assert graph.calls[0][0]["question"] == "How does evidence verification work?"
-    assert graph.calls[0][1]["configurable"]["thread_id"] == "gcp-run-12345678"
 
 
 def test_modal_research_api_health_reports_model():
-    client = TestClient(create_modal_research_api(FakeGraph(), model_id="Qwen/Qwen3-1.7B"))
+    client = TestClient(create_modal_research_api(FakeWorker(), model_id="Qwen/Qwen3-1.7B"))
 
     response = client.get("/health")
 
@@ -57,8 +136,8 @@ def test_modal_research_api_health_reports_model():
 
 
 def test_modal_research_api_validates_question_length():
-    client = TestClient(create_modal_research_api(FakeGraph(), model_id="Qwen/Qwen3-1.7B"))
+    client = TestClient(create_modal_research_api(FakeWorker(), model_id="Qwen/Qwen3-1.7B"))
 
-    response = client.post("/v1/research", json={"question": "short"})
+    response = client.post("/v1/research/jobs", json={"question": "short"})
 
     assert response.status_code == 422

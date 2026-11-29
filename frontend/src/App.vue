@@ -9,6 +9,7 @@ type ApiStatus = "checking" | "online" | "offline";
 const question = ref("");
 const report = ref<ResearchReport | null>(null);
 const isRunning = ref(false);
+const researchStage = ref("Submitting your request to the research queue");
 const errorMessage = ref("");
 const apiStatus = ref<ApiStatus>("checking");
 const authConfigured = isAuthConfigured();
@@ -62,10 +63,19 @@ async function submitResearch(): Promise<void> {
 
   errorMessage.value = "";
   report.value = null;
+  researchStage.value = "Submitting your request to the research queue";
   isRunning.value = true;
 
   try {
-    report.value = await runResearch(submittedQuestion);
+    report.value = await runResearch(submittedQuestion, (job) => {
+      researchStage.value = job.stage || (
+        job.status === "queued"
+          ? "Waiting for GPU capacity"
+          : job.status === "running"
+            ? "Research is running"
+            : "Submitting your research request"
+      );
+    });
     apiStatus.value = "online";
   } catch (error) {
     errorMessage.value =
@@ -78,6 +88,7 @@ async function submitResearch(): Promise<void> {
 
 function startNewResearch(): void {
   report.value = null;
+  researchStage.value = "Submitting your request to the research queue";
   errorMessage.value = "";
   question.value = "";
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -255,7 +266,7 @@ function formatDate(value: string): string {
           <div class="running-indicator"><span></span><span></span><span></span></div>
           <div>
             <strong>Your research is underway</strong>
-            <p>The API is running the research graph. The report will appear here when the run completes.</p>
+            <p>{{ researchStage }}. This page checks for updates automatically and displays the report when the run completes.</p>
           </div>
         </section>
 

@@ -4,10 +4,15 @@ import json
 import os
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
 from .schemas import ResearchReport
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 class ResearchRunStorage(Protocol):
@@ -16,6 +21,12 @@ class ResearchRunStorage(Protocol):
     def save(self, report: ResearchReport, owner_uid: str | None = None) -> int: ...
 
     def get(self, run_id: int, owner_uid: str | None = None) -> dict | None: ...
+
+    def create_job(self, job_id: str, question: str, owner_uid: str | None = None) -> None: ...
+
+    def get_job(self, job_id: str, owner_uid: str | None = None) -> dict | None: ...
+
+    def update_job(self, job_id: str, **updates) -> None: ...
 
 
 class ResearchRunStore:
@@ -39,6 +50,22 @@ class ResearchRunStore:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(research_runs)")}
             if "owner_uid" not in columns:
                 connection.execute("ALTER TABLE research_runs ADD COLUMN owner_uid TEXT")
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS research_jobs (
+                    id TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    question TEXT NOT NULL,
+                    owner_uid TEXT,
+                    modal_call_id TEXT,
+                    status TEXT NOT NULL,
+                    stage TEXT,
+                    run_id INTEGER,
+                    error TEXT
+                )
+                """
+            )
             connection.commit()
 
     def _connect(self) -> sqlite3.Connection:
@@ -74,9 +101,60 @@ class ResearchRunStore:
         payload["run_id"] = run_id
         return payload
 
+    def create_job(self, job_id: str, question: str, owner_uid: str | None = None) -> None:
+        now = _utc_now()
+        with closing(self._connect()) as connection:
+            connection.execute(
+                """
+                INSERT INTO research_jobs(
+                    id, created_at, updated_at, question, owner_uid,
+                    modal_call_id, status, stage, run_id, error
+                ) VALUES (?, ?, ?, ?, ?, NULL, 'starting', 'Submitting research request', NULL, NULL)
+                """,
+                (job_id, now, now, question, owner_uid),
+            )
+            connection.commit()
+
+    def get_job(self, job_id: str, owner_uid: str | None = None) -> dict | None:
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                """
+                SELECT id, created_at, updated_at, question, owner_uid,
+                       modal_call_id, status, stage, run_id, error
+                FROM research_jobs WHERE id = ?
+                """,
+                (job_id,),
+            ).fetchone()
+        if row is None or (owner_uid is not None and row[4] != owner_uid):
+            return None
+        keys = (
+            "job_id", "created_at", "updated_at", "question", "owner_uid",
+            "modal_call_id", "status", "stage", "run_id", "error",
+        )
+        return dict(zip(keys, row))
+
+    def update_job(self, job_id: str, **updates) -> None:
+        allowed = {"modal_call_id", "status", "stage", "run_id", "error"}
+        unknown = set(updates) - allowed
+        if unknown:
+            raise ValueError(f"Unsupported research-job fields: {', '.join(sorted(unknown))}")
+        if not updates:
+            return
+        updates["updated_at"] = _utc_now()
+        assignments = ", ".join(f"{field} = ?" for field in updates)
+        values = [*updates.values(), job_id]
+        with closing(self._connect()) as connection:
+            cursor = connection.execute(
+                f"UPDATE research_jobs SET {assignments} WHERE id = ?",
+                values,
+            )
+            connection.commit()
+        if cursor.rowcount == 0:
+            raise KeyError(f"Research job {job_id} was not found.")
+
 
 class FirestoreResearchRunStore:
-    """Firestore-backed run storage with a transactionally allocated integer run ID."""
+    """Firestore-backed run and job storage with a transactionally allocated run ID."""
 
     def __init__(self, project_id: str | None = None, client=None) -> None:
         try:
@@ -91,9 +169,10 @@ class FirestoreResearchRunStore:
             project=project_id or os.getenv("GOOGLE_CLOUD_PROJECT")
         )
         self._runs = self._client.collection("research_runs")
+        self._jobs = self._client.collection("research_jobs")
         self._counter = self._client.collection("_system").document("research_run_counter")
 
-    def save(self, report: ResearchReport, owner_uid: str | None = None) -> int: 
+    def save(self, report: ResearchReport, owner_uid: str | None = None) -> int:
         payload = report.model_dump(mode="json")
         payload["run_id"] = None
         report_json = json.dumps(payload, ensure_ascii=False)
@@ -130,6 +209,41 @@ class FirestoreResearchRunStore:
             raise RuntimeError(f"Stored Firestore report {run_id} is malformed.") from exc
         payload["run_id"] = run_id
         return payload
+
+    def create_job(self, job_id: str, question: str, owner_uid: str | None = None) -> None:
+        now = _utc_now()
+        self._jobs.document(job_id).set(
+            {
+                "created_at": now,
+                "updated_at": now,
+                "question": question,
+                "owner_uid": owner_uid,
+                "modal_call_id": None,
+                "status": "starting",
+                "stage": "Submitting research request",
+                "run_id": None,
+                "error": None,
+            }
+        )
+
+    def get_job(self, job_id: str, owner_uid: str | None = None) -> dict | None:
+        snapshot = self._jobs.document(job_id).get()
+        if not snapshot.exists:
+            return None
+        data = snapshot.to_dict() or {}
+        if owner_uid is not None and data.get("owner_uid") != owner_uid:
+            return None
+        return {"job_id": job_id, **data}
+
+    def update_job(self, job_id: str, **updates) -> None:
+        allowed = {"modal_call_id", "status", "stage", "run_id", "error"}
+        unknown = set(updates) - allowed
+        if unknown:
+            raise ValueError(f"Unsupported research-job fields: {', '.join(sorted(unknown))}")
+        if not updates:
+            return
+        updates["updated_at"] = _utc_now()
+        self._jobs.document(job_id).update(updates)
 
 
 def build_run_store(

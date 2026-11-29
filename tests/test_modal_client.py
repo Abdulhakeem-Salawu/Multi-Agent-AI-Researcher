@@ -50,6 +50,69 @@ def test_modal_client_sends_proxy_auth_and_request_id(monkeypatch):
     assert captured["payload"]["request_id"] == "run-12345678"
 
 
+def test_modal_client_starts_async_job_with_proxy_auth(monkeypatch):
+    captured = {}
+
+    def fake_post(url, *, headers, json, timeout):
+        captured.update(url=url, headers=headers, payload=json, timeout=timeout)
+        return httpx.Response(
+            202,
+            json={"job_id": "fc-test-job", "status": "queued"},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr("research_agent.modal_client.httpx.post", fake_post)
+
+    result = _client().start_research_job("How does hybrid retrieval work?", "run-12345678")
+
+    assert result["job_id"] == "fc-test-job"
+    assert captured["url"] == "https://example--research-api.modal.run/v1/research/jobs"
+    assert captured["headers"]["Modal-Key"] == "wk-test"
+    assert captured["headers"]["Modal-Secret"] == "ws-test"
+    assert captured["headers"]["X-Research-Run-ID"] == "run-12345678"
+    assert captured["payload"]["request_id"] == "run-12345678"
+
+
+def test_modal_client_polls_job_status(monkeypatch):
+    captured = {}
+
+    def fake_get(url, *, headers, timeout):
+        captured.update(url=url, headers=headers, timeout=timeout)
+        return httpx.Response(
+            200,
+            json={
+                "job_id": "fc-test-job",
+                "status": "running",
+                "stage": "Verifying claims",
+            },
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr("research_agent.modal_client.httpx.get", fake_get)
+
+    result = _client().get_research_job("fc-test-job")
+
+    assert result["status"] == "running"
+    assert result["stage"] == "Verifying claims"
+    assert captured["url"] == "https://example--research-api.modal.run/v1/research/jobs/fc-test-job"
+    assert captured["headers"]["Modal-Key"] == "wk-test"
+    assert captured["headers"]["Modal-Secret"] == "ws-test"
+
+
+def test_modal_client_rejects_unknown_job_status(monkeypatch):
+    def fake_get(url, **kwargs):
+        return httpx.Response(
+            200,
+            json={"job_id": "fc-test-job", "status": "unknown"},
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr("research_agent.modal_client.httpx.get", fake_get)
+
+    with pytest.raises(ModalResearchError, match="unknown research-job status"):
+        _client().get_research_job("fc-test-job")
+
+
 def test_modal_client_rejects_non_https_or_credential_bearing_urls():
     for url in (
         "http://example.com",

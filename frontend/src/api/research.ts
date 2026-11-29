@@ -1,5 +1,9 @@
 import { getToken } from "../auth";
-import type { HealthResponse, ResearchReport } from "../types/research";
+import type {
+  HealthResponse,
+  ResearchJobResponse,
+  ResearchReport,
+} from "../types/research";
 
 const configuredApiUrl = import.meta.env.VITE_API_BASE_URL?.trim();
 const deployedApiUrl = "https://multi-agent-ai-researcher-api-sqzqrybfbq-uc.a.run.app";
@@ -55,11 +59,41 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
-export function runResearch(question: string): Promise<ResearchReport> {
-  return request<ResearchReport>("/research", {
+function pause(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+}
+
+export async function runResearch(
+  question: string,
+  onProgress?: (job: ResearchJobResponse) => void,
+): Promise<ResearchReport> {
+  const started = await request<ResearchJobResponse | ResearchReport>("/research", {
     method: "POST",
     body: JSON.stringify({ question }),
   });
+
+  // Local development may still run the local graph synchronously.
+  if ("answer" in started) return started;
+
+  let current = started;
+  onProgress?.(current);
+
+  while (current.status === "starting" || current.status === "queued" || current.status === "running") {
+    await pause(2000);
+    current = await request<ResearchJobResponse>(
+      `/research/jobs/${encodeURIComponent(started.job_id)}`,
+    );
+    onProgress?.(current);
+  }
+
+  if (current.status === "failed") {
+    throw new Error(current.error || "The research job failed. Please try again.");
+  }
+  if (!current.report) {
+    throw new Error("The research job completed without returning a report.");
+  }
+
+  return current.report;
 }
 
 export function getResearchRun(runId: number): Promise<ResearchReport> {
