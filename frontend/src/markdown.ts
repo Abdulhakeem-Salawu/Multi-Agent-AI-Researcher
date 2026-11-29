@@ -10,7 +10,13 @@ function escapeHtml(value: string): string {
 }
 
 function safeHref(value: string): string | null {
-  const candidate = value.trim();
+  const candidate = value
+    .trim()
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">");
   if (!candidate) return null;
 
   try {
