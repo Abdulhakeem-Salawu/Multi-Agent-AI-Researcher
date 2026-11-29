@@ -94,14 +94,23 @@ def _fallback_research_brief(question: str, max_queries: int) -> ResearchBrief:
             label="Direct answer and core evidence",
             objective="Find authoritative evidence that directly answers the user's main question.",
             search_queries=[question],
-        ),
-        ResearchFacet(
-            facet_id="mechanisms",
-            label="Mechanisms and technical detail",
-            objective="Explain how the subject works, including important methods, mechanisms or technical details.",
-            search_queries=[f"{question} how it works mechanisms methods"],
-        ),
+        )
     ]
+    asks_for_mechanisms = bool(
+        re.search(
+            r"mechanism|technical detail|architecture|working principle|explain how|how it works",
+            lowered,
+        )
+    ) and not bool(re.match(r"^how\\s+(?:does|do|can|could|is|are|will|would)\\b", lowered))
+    if asks_for_mechanisms:
+        facets.append(
+            ResearchFacet(
+                facet_id="mechanisms",
+                label="Mechanisms and technical detail",
+                objective="Explain how the subject works, including important methods, mechanisms or technical details.",
+                search_queries=[f"{question} mechanisms technical architecture methods"],
+            )
+        )
     if re.search(r"compare|comparison|versus|\bvs\b|difference|trade-off", lowered):
         facets.append(
             ResearchFacet(
@@ -129,14 +138,15 @@ def _fallback_research_brief(question: str, max_queries: int) -> ResearchBrief:
                 search_queries=[f"{question} industry applications deployment implementation feasibility"],
             )
         )
-    facets.append(
-        ResearchFacet(
-            facet_id="limitations",
-            label="Limitations and counterevidence",
-            objective="Find limitations, failed approaches, conflicting evidence and unresolved questions.",
-            search_queries=[f"{question} limitations challenges counterevidence"],
+    if re.search(r"limitation|risk|challenge|barrier|drawback|weakness|failure|counterevidence", lowered):
+        facets.append(
+            ResearchFacet(
+                facet_id="limitations",
+                label="Limitations and counterevidence",
+                objective="Find limitations, failed approaches, conflicting evidence and unresolved questions.",
+                search_queries=[f"{question} limitations challenges counterevidence"],
+            )
         )
-    )
     # Keep the complete research map even when the initial search budget is smaller.
     # Unqueried facets remain visible to coverage evaluation and can be targeted by
     # the knowledge-gap planner in a later research round.
