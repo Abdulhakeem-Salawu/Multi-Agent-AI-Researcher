@@ -733,3 +733,8 @@ h1, h2, h3, p { margin-top: 0; }
 .activity-preview .markdown-content pre { padding: 8px 10px; }
 .claim-reasoning.markdown-content > :last-child,
 .review-rationale.markdown-content > :last-child { margin-bottom: 0; }
+
+.markdown-content li::marker { color: #5b9d8d; font-weight: 700; }
+.markdown-content th { white-space: nowrap; }
+.markdown-content img { max-width: 100%; height: auto; border-radius: 7px; }
+.markdown-content a:focus-visible { outline: 2px solid #61bba8; outline-offset: 3px; border-radius: 2px; }
