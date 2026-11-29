@@ -93,6 +93,16 @@ def test_modal_research_api_returns_real_running_stage():
         "gcp-run-12345678": {
             "status": "running",
             "stage": "Verifying claims against source evidence",
+            "events": [
+                {
+                    "event_id": 1,
+                    "type": "search_started",
+                    "title": "Searching for evidence",
+                    "message": "Looking up sources",
+                    "created_at": "2026-11-29T10:00:00Z",
+                }
+            ],
+            "last_event_id": 1,
         },
     }
     client = TestClient(
@@ -109,6 +119,7 @@ def test_modal_research_api_returns_real_running_stage():
     assert response.status_code == 200
     assert response.json()["status"] == "running"
     assert response.json()["stage"] == "Verifying claims against source evidence"
+    assert response.json()["events"][0]["type"] == "search_started"
 
 
 
