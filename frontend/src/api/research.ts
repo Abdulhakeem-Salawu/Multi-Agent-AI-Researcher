@@ -1,3 +1,4 @@
+import { getToken } from "../auth";
 import type { HealthResponse, ResearchReport } from "../types/research";
 
 const configuredApiUrl = import.meta.env.VITE_API_BASE_URL?.trim();
@@ -35,6 +36,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       headers: {
         Accept: "application/json",
         ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        ...(await getToken() ? { Authorization: `Bearer ${await getToken()}` } : {}),
         ...init?.headers,
       },
     });
