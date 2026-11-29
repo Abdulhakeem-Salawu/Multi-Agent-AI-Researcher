@@ -6,7 +6,6 @@ from typing import Any
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from firebase_admin import auth as firebase_auth
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -66,14 +65,6 @@ def require_firebase_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Your sign-in session is invalid or has expired. Sign in again.",
             headers={"WWW-Authenticate": "Bearer"},
-        ) from None
-    except RuntimeError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
-    except Exception as exc:
-        # Fail closed. Never let an unverified token reach a research endpoint.
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Could not verify the sign-in session ({type(exc).__name__}).",
         ) from exc
 
     uid = decoded.get("uid")
