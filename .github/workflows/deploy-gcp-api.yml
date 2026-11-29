@@ -107,6 +107,7 @@ jobs:
         run: |
           gcloud run deploy "$SERVICE_NAME" \
             --source=. \
+            --build-service-account="projects/$PROJECT_ID/serviceAccounts/$RUNTIME_SERVICE_ACCOUNT" \
             --project="$PROJECT_ID" \
             --region="$REGION" \
             --platform=managed \
