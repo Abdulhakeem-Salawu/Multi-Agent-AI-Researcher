@@ -22,6 +22,7 @@ class RetrievedHit(SearchHit):
     query: str
     query_index: int = Field(ge=0)
     result_index: int = Field(ge=0)
+    facet_ids: list[str] = Field(default_factory=list)
     retrieved_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
