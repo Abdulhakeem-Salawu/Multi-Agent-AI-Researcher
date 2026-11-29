@@ -8,6 +8,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 _bearer = HTTPBearer(auto_error=False)
+_bearer_dependency = Depends(_bearer)
 
 
 @lru_cache(maxsize=1)
@@ -30,7 +31,7 @@ def _firebase_app():
 
 
 def require_firebase_user(
-    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    credentials: HTTPAuthorizationCredentials | None = _bearer_dependency,
 ) -> dict[str, Any] | None:
     """Verify Firebase user identity when RESEARCH_AUTH_REQUIRED=true.
 
