@@ -29,6 +29,21 @@ class ResearchRequest(BaseModel):
     question: str = Field(min_length=8, max_length=2000)
 
 
+def _merge_activity_events(existing: list[dict] | None, incoming: list[dict] | None) -> list[dict]:
+    merged: dict[int, dict] = {}
+    fallback_id = 0
+    for event in [*(existing or []), *(incoming or [])]:
+        if not isinstance(event, dict):
+            continue
+        fallback_id += 1
+        try:
+            event_id = int(event.get("event_id") or fallback_id)
+        except (TypeError, ValueError):
+            event_id = fallback_id
+        merged[event_id] = {**event, "event_id": event_id}
+    return [merged[key] for key in sorted(merged)[-100:]]
+
+
 def create_app() -> FastAPI:
     load_dotenv()
 
@@ -99,11 +114,13 @@ def create_app() -> FastAPI:
                 )
                 modal_call_id = remote_job["job_id"]
                 stage = str(remote_job.get("stage") or "Queued for GPU capacity")
+                initial_events = _merge_activity_events([], remote_job.get("events") or [])
                 store.update_job(
                     job_id,
                     modal_call_id=modal_call_id,
                     status="queued",
                     stage=stage,
+                    events=initial_events,
                 )
                 logger.info(
                     "Research job submitted to Modal",
@@ -119,6 +136,11 @@ def create_app() -> FastAPI:
                         "job_id": job_id,
                         "status": "queued",
                         "stage": stage,
+                        "events": initial_events,
+                        "last_event_id": max(
+                            (int(event.get("event_id") or 0) for event in initial_events),
+                            default=0,
+                        ),
                     },
                 )
             except (RuntimeError, ValueError, ModalResearchError) as exc:
@@ -207,6 +229,7 @@ def create_app() -> FastAPI:
                 "job_id": job_id,
                 "status": "completed",
                 "stage": "Research complete",
+                "events": job.get("events") or report.get("activity_events") or [],
                 "report": report,
             }
         if status == "failed":
@@ -215,6 +238,7 @@ def create_app() -> FastAPI:
                 "status": "failed",
                 "stage": job.get("stage") or "Research failed",
                 "error": job.get("error") or "The research job failed.",
+                "events": job.get("events") or [],
             }
 
         modal_call_id = job.get("modal_call_id")
@@ -223,6 +247,7 @@ def create_app() -> FastAPI:
                 "job_id": job_id,
                 "status": status,
                 "stage": job.get("stage") or "Submitting research request",
+                "events": job.get("events") or [],
             }
 
         try:
@@ -251,9 +276,26 @@ def create_app() -> FastAPI:
                 "research_stage": stage,
             },
         )
+        events = _merge_activity_events(job.get("events") or [], remote_job.get("events") or [])
         if remote_status in {"queued", "running"}:
-            store.update_job(job_id, status=remote_status, stage=stage)
-            return {"job_id": job_id, "status": remote_status, "stage": stage}
+            if (
+                remote_status != status
+                or stage != job.get("stage")
+                or events != (job.get("events") or [])
+            ):
+                store.update_job(
+                    job_id,
+                    status=remote_status,
+                    stage=stage,
+                    events=events,
+                )
+            return {
+                "job_id": job_id,
+                "status": remote_status,
+                "stage": stage,
+                "events": events,
+                "last_event_id": max((int(event.get("event_id") or 0) for event in events), default=0),
+            }
 
         if remote_status == "failed":
             error = str(remote_job.get("error") or "The Modal research job failed.")
@@ -266,12 +308,22 @@ def create_app() -> FastAPI:
                     "research_error": error,
                 },
             )
-            store.update_job(job_id, status="failed", stage=stage, error=error)
-            return {"job_id": job_id, "status": "failed", "stage": stage, "error": error}
+            store.update_job(job_id, status="failed", stage=stage, error=error, events=events)
+            return {
+                "job_id": job_id,
+                "status": "failed",
+                "stage": stage,
+                "error": error,
+                "events": events,
+            }
 
         try:
             report_model = ResearchReport.model_validate(remote_job.get("report"))
-            run_id = store.save(report_model, owner_uid=owner_uid)
+            run_id = store.save(
+                report_model,
+                owner_uid=owner_uid,
+                activity_events=events,
+            )
             logger.info(
                 "Research report persisted to storage",
                 extra={
@@ -287,13 +339,16 @@ def create_app() -> FastAPI:
                 stage="Research complete",
                 run_id=run_id,
                 error=None,
+                events=events,
             )
             report = report_model.model_dump(mode="json")
             report["run_id"] = run_id
+            report["activity_events"] = events
             return {
                 "job_id": job_id,
                 "status": "completed",
                 "stage": "Research complete",
+                "events": events,
                 "report": report,
             }
         except (RuntimeError, ValueError) as exc:
@@ -311,6 +366,17 @@ def create_app() -> FastAPI:
                 status_code=502,
                 detail=f"Could not persist the completed research report ({type(exc).__name__}).",
             ) from exc
+
+    @app.get("/runs")
+    def list_runs(
+        limit: int = 50,
+        user: dict | None = _auth_dependency,
+    ) -> dict:
+        settings = ResearchSettings.from_environment()
+        store = build_run_store(settings.database_path)
+        owner_uid = (user or {}).get("uid")
+        items = store.list_runs(owner_uid=owner_uid, limit=max(1, min(limit, 100)))
+        return {"items": items}
 
     @app.get("/runs/{run_id}")
     def get_run(run_id: int, user: dict | None = _auth_dependency) -> dict:
