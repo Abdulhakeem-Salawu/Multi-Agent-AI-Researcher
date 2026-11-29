@@ -5,10 +5,11 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from research_agent.auth import require_firebase_user
 from research_agent.dependencies import ResearchSettings
 from research_agent.graph import build_default_graph
 from research_agent.modal_client import ModalResearchClient, ModalResearchError
@@ -51,7 +52,7 @@ def create_app() -> FastAPI:
         allow_origins=allowed_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "Authorization"],
         max_age=600,
     )
 
@@ -71,7 +72,7 @@ def create_app() -> FastAPI:
         return Response(content=content, media_type=content_type)
 
     @app.post("/research")
-    def research(request: ResearchRequest) -> dict:
+    def research(request: ResearchRequest, user: dict | None = Depends(require_firebase_user)) -> dict:
         thread_id = str(uuid4())
         backend = os.getenv("RESEARCH_EXECUTION_BACKEND", "local").strip().lower()
         if backend not in {"local", "modal"}:
@@ -126,7 +127,7 @@ def create_app() -> FastAPI:
             ) from exc
 
     @app.get("/runs/{run_id}")
-    def get_run(run_id: int) -> dict:
+    def get_run(run_id: int, user: dict | None = Depends(require_firebase_user)) -> dict:
         settings = ResearchSettings.from_environment()
         report = build_run_store(settings.database_path).get(run_id)
         if report is None:
