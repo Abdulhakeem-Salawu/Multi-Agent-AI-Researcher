@@ -28,7 +28,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     );
   }
 
-  const token = await getToken();\n  let response: Response;
+  const token = await getToken();
+  let response: Response;
 
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
