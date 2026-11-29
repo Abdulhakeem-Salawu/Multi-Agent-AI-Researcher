@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-import modal
 from fastapi.testclient import TestClient
+
+import modal
 
 from research_agent.modal_service import create_modal_research_api
 
