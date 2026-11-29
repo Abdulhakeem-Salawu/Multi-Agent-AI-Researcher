@@ -56,4 +56,25 @@ jobs:
           ):
               print(f"===== Progress for {request_id} =====")
               print(progress.get(request_id, {"status": "no progress record"}))
+
+          for call_id in (
+              "fc-01M8K5PEM82G93QWC2P7WHH7R4",
+              "fc-01M8K5RKYGB42FRV627VXR2PX7",
+          ):
+              print(f"===== Returned result for {call_id} =====")
+              try:
+                  result = modal.FunctionCall.from_id(call_id).get(timeout=10)
+                  if isinstance(result, dict):
+                      print({
+                          "result_type": "dict",
+                          "fields": sorted(result.keys()),
+                          "answer_chars": len(str(result.get("answer", ""))),
+                          "sources": len(result.get("sources", [])),
+                          "claims": len(result.get("claim_verifications", [])),
+                          "question_matches_request": result.get("question") is not None,
+                      })
+                  else:
+                      print({"result_type": type(result).__name__})
+              except Exception as exc:
+                  print({"result_error_type": type(exc).__name__, "message": str(exc)[:500]})
           PY
