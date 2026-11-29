@@ -307,6 +307,8 @@ def build_research_graph(
             "research_round": 0,
             "total_research_tasks": 0,
             "query_plan": [],
+            "research_brief": {},
+            "facet_coverage": [],
             "search_results": [],
             "search_errors": [],
             "planning_errors": [],
@@ -318,34 +320,90 @@ def build_research_graph(
     def plan_research(state: ResearchState) -> dict[str, Any]:
         question = state["question"]
         planning_errors: list[str] = []
-        queries: list[str] = []
+        brief: ResearchBrief | None = None
+
         if llm:
             try:
                 raw = complete(
                     "research-planner",
-                    "You are a research planner. Return only a JSON array of 2 to 4 concise, "
-                    "non-overlapping web search queries. Do not answer the question.",
-                    f"Research question: {question}",
+                    (
+                        "You are an expert research architect. Convert the user's question into a "
+                        "structured research brief, not merely a list of keyword variations. Identify "
+                        "the precise objective, scope, timeframe if stated, required dimensions, "
+                        "constraints, exclusions and up to 6 answerable research facets. Each facet "
+                        "must have a concise label, a specific evidence objective and one or two "
+                        "distinct web-search queries. Cover the user's explicit requirements; do not "
+                        "invent requirements, timeframes or exclusions. Preserve named entities, "
+                        "technical terms and comparisons exactly. Avoid duplicate queries. Return one "
+                        "JSON object with keys objective, scope, timeframe, required_dimensions, "
+                        "constraints, exclusions and facets. Each facet must contain facet_id, label, "
+                        "objective and search_queries."
+                    ),
+                    json.dumps(
+                        {
+                            "user_question": question,
+                            "maximum_search_queries": dependencies.max_queries,
+                            "maximum_facets": min(6, dependencies.max_queries),
+                            "planning_rules": [
+                                "Turn compound requests into distinct, answerable dimensions.",
+                                "Separate facts, evaluation criteria, feasibility and adoption when relevant.",
+                                "Include counterevidence and limitations where relevant to the question.",
+                                "Use primary research and authoritative sources for technical claims.",
+                                "Do not answer the question; plan the research needed to answer it.",
+                            ],
+                        },
+                        ensure_ascii=False,
+                    ),
                     temperature=0.0,
                 )
-                queries = _unique_strings([str(item) for item in _parse_json_array(raw)])
-            except Exception as exc:  # noqa: BLE001 - planner failures use a visible deterministic fallback.
+                cleaned = _clean_json_text(raw)
+                if cleaned.lstrip().startswith("{"):
+                    payload = _parse_json_object(cleaned)
+                else:
+                    # Accept the previous planner's JSON array during prompt migration.
+                    payload = _parse_json_array(cleaned)
+                brief = _coerce_research_brief(payload, question, dependencies.max_queries)
+            except Exception as exc:  # noqa: BLE001 - preserve a visible deterministic fallback.
                 planning_errors.append(
-                    f"Planner failed ({type(exc).__name__}: {exc}); deterministic query planning was used."
+                    f"Structured planner failed ({type(exc).__name__}: {exc}); "
+                    "a deterministic, question-aware research brief was used."
                 )
 
-        if not queries:
-            queries = _fallback_plan(question)
+        if brief is None:
+            brief = _fallback_research_brief(question, dependencies.max_queries)
 
-        queries = _unique_strings(queries)[: dependencies.max_queries]
-        if not queries:
-            raise RuntimeError("The planner could not produce any research queries.")
+        grouped_tasks: dict[str, dict[str, Any]] = {}
+        for facet in brief.facets:
+            for query in facet.search_queries:
+                key = query.strip().casefold()
+                if not key:
+                    continue
+                existing = grouped_tasks.setdefault(
+                    key,
+                    {
+                        "query": query.strip(),
+                        "facet_ids": [],
+                    },
+                )
+                existing["facet_ids"] = _unique_strings(
+                    [*existing["facet_ids"], facet.facet_id]
+                )
+        planned = list(grouped_tasks.values())[: dependencies.max_queries]
+        if not planned:
+            raise RuntimeError("The research brief did not produce any usable search queries.")
 
         tasks = [
-            {"task_id": f"research-r0-{index}", "query": query, "query_index": index}
-            for index, query in enumerate(queries)
+            {
+                "task_id": f"research-r0-{index}",
+                "query": item["query"],
+                "query_index": index,
+                "facet_ids": item["facet_ids"],
+            }
+            for index, item in enumerate(planned)
         ]
+        queries = [item["query"] for item in planned]
         return {
+            "research_brief": brief.model_dump(mode="json"),
             "query_plan": queries,
             "tasks": tasks,
             "total_research_tasks": len(tasks),
@@ -374,6 +432,7 @@ def build_research_graph(
                         query=query,
                         query_index=query_index,
                         result_index=result_index,
+                        facet_ids=list(task.get("facet_ids") or []),
                         retrieved_at=retrieved_at,
                     ).model_dump(mode="json")
                 )
