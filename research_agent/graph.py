@@ -962,7 +962,11 @@ def build_research_graph(
             and results[item["claim_id"]]["status"] != "supported"
             and results[item["claim_id"]].get("research_needed", False)
         ]
-        return "gap_planner" if unresolved else "report_reviewer"
+        missing_facets = [
+            item for item in state.get("facet_coverage", [])
+            if item.get("status") != "covered"
+        ]
+        return "gap_planner" if unresolved or missing_facets else "report_reviewer"
 
     def plan_gap_research(state: ResearchState) -> dict[str, Any]:
         candidates_by_id = {
@@ -977,7 +981,16 @@ def build_research_graph(
             and verifications[claim_id]["status"] != "supported"
             and verifications[claim_id].get("research_needed", False)
         ]
-        if not unresolved:
+        brief = ResearchBrief.model_validate(state.get("research_brief") or {})
+        covered_ids = {
+            item["facet_id"]
+            for item in state.get("facet_coverage", [])
+            if item.get("status") == "covered"
+        }
+        missing_facets = [
+            facet for facet in brief.facets if facet.facet_id not in covered_ids
+        ]
+        if not unresolved and not missing_facets:
             return {"tasks": []}
 
         planning_errors: list[str] = []
@@ -985,14 +998,22 @@ def build_research_graph(
         try:
             raw = complete(
                 "knowledge-gap-planner",
-                "You are a knowledge-gap research planner. Produce targeted web queries to resolve the "
-                "listed claim-verification gaps. Prefer primary sources, original studies, official records, "
-                "and independent corroboration. Do not restate the claim as though it were true. Return only "
-                "a JSON array of objects with 'query' and 'claim_ids'. Each query should target one or more "
-                "provided claim IDs, and the array must contain no more than the requested maximum.",
+                "You are a research-gap planner. Produce targeted web queries for unresolved claims "
+                "and uncovered research facets. Prefer primary sources, original studies, official records "
+                "and independent corroboration. Do not restate unverified claims as facts. Return only a "
+                "JSON array of objects with query, claim_ids and facet_ids. Each query must target at least "
+                "one supplied claim or facet and remain within the query budget.",
                 json.dumps(
                     {
                         "unresolved_claims": unresolved,
+                        "uncovered_facets": [
+                            {
+                                "facet_id": facet.facet_id,
+                                "label": facet.label,
+                                "objective": facet.objective,
+                            }
+                            for facet in missing_facets
+                        ],
                         "maximum_queries": dependencies.max_queries,
                         "existing_queries": state.get("query_plan", []),
                     },
@@ -1005,28 +1026,52 @@ def build_research_graph(
                     continue
                 query = str(item.get("query", "")).strip()
                 claim_ids = item.get("claim_ids", [])
+                facet_ids = item.get("facet_ids", [])
                 if isinstance(claim_ids, str):
                     claim_ids = [claim_ids]
+                if isinstance(facet_ids, str):
+                    facet_ids = [facet_ids]
                 valid_ids = [
                     claim_id
                     for claim_id in _unique_strings([str(value) for value in claim_ids])
                     if claim_id in candidates_by_id
                 ]
-                if query and valid_ids:
-                    planned.append({"query": query, "claim_ids": valid_ids})
-        except Exception as exc:  # noqa: BLE001 - use claim-targeted fallback queries if planning fails.
+                valid_facets = [
+                    facet_id
+                    for facet_id in _unique_strings([str(value) for value in facet_ids])
+                    if facet_id in {facet.facet_id for facet in missing_facets}
+                ]
+                if query and (valid_ids or valid_facets):
+                    planned.append(
+                        {
+                            "query": query,
+                            "claim_ids": valid_ids,
+                            "facet_ids": valid_facets,
+                        }
+                    )
+        except Exception as exc:  # noqa: BLE001 - use targeted fallbacks for any planning gaps.
             planning_errors.append(
-                f"Knowledge-gap planning failed ({type(exc).__name__}: {exc}); claim-focused queries were used."
+                f"Research-gap planning failed ({type(exc).__name__}: {exc}); "
+                "targeted deterministic follow-up queries were used."
             )
 
         if not planned:
-            planned = [
+            planned.extend(
                 {
                     "query": f"{item['claim']} independent evidence primary sources studies",
                     "claim_ids": [item["claim_id"]],
+                    "facet_ids": [],
                 }
                 for item in unresolved
-            ]
+            )
+            planned.extend(
+                {
+                    "query": f"{facet.label} {facet.objective} primary studies authoritative evidence",
+                    "claim_ids": [],
+                    "facet_ids": [facet.facet_id],
+                }
+                for facet in missing_facets
+            )
 
         existing_queries = {query.casefold() for query in state.get("query_plan", [])}
         unique_plans: list[dict[str, Any]] = []
@@ -1047,7 +1092,8 @@ def build_research_graph(
                 "task_id": f"followup-r{next_round}-{index}",
                 "query": item["query"],
                 "query_index": start_index + index,
-                "claim_ids": item["claim_ids"],
+                "claim_ids": item.get("claim_ids", []),
+                "facet_ids": item.get("facet_ids", []),
             }
             for index, item in enumerate(unique_plans)
         ]
