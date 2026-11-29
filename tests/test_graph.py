@@ -225,7 +225,11 @@ def test_claim_verifier_triggers_one_followup_and_rechecks_claim():
     assert report["claim_verifications"][0]["supporting_evidence"][0]["quote"] in evidence_text
     assert llm.verification_calls == 2
     assert report["report_review"]["status"] == "reviewed"
-    assert report["report_review"]["ready_for_publication"] is True
+    assert report["report_review"]["ready_for_publication"] is True, {
+        "review": report["report_review"],
+        "facet_coverage": report["facet_coverage"],
+        "claim_verifications": report["claim_verifications"],
+    }
 
 
 def test_research_gap_loop_stops_at_configured_round_limit():
