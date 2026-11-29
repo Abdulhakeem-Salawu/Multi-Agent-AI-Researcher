@@ -11,6 +11,13 @@ const API_BASE_URL = (configuredApiUrl || (import.meta.env.DEV ? "http://localho
   .trim()
   .replace(/\/+$/, "");
 
+class ResearchApiError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message);
+    this.name = "ResearchApiError";
+  }
+}
+
 async function readError(response: Response): Promise<string> {
   try {
     const payload: unknown = await response.json();
@@ -47,13 +54,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       },
     });
   } catch {
-    throw new Error(
+    throw new ResearchApiError(
       `Could not reach the research API at ${API_BASE_URL}. Check that the backend is running and VITE_API_BASE_URL is correct.`,
     );
   }
 
   if (!response.ok) {
-    throw new Error(await readError(response));
+    throw new ResearchApiError(await readError(response), response.status);
   }
 
   return (await response.json()) as T;
@@ -61,6 +68,39 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 function pause(milliseconds: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+}
+
+async function pollResearchJob(
+  jobId: string,
+  onProgress?: (job: ResearchJobResponse) => void,
+): Promise<ResearchJobResponse> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await request<ResearchJobResponse>(
+        `/research/jobs/${encodeURIComponent(jobId)}`,
+      );
+    } catch (error) {
+      const status = error instanceof ResearchApiError ? error.status : undefined;
+      const retryable =
+        status === undefined ||
+        status === 408 ||
+        status === 425 ||
+        status === 429 ||
+        status === 503 ||
+        status === 504;
+
+      // A temporary status-check failure must not be mistaken for a failed
+      // GPU job. Retry with bounded backoff while preserving the job ID.
+      if (!retryable || attempt >= 6) throw error;
+
+      onProgress?.({
+        job_id: jobId,
+        status: "running",
+        stage: "Reconnecting to the research service to check progress",
+      });
+      await pause(Math.min(1000 * 2 ** attempt, 8000));
+    }
+  }
 }
 
 export async function runResearch(
@@ -80,9 +120,7 @@ export async function runResearch(
 
   while (current.status === "starting" || current.status === "queued" || current.status === "running") {
     await pause(2000);
-    current = await request<ResearchJobResponse>(
-      `/research/jobs/${encodeURIComponent(started.job_id)}`,
-    );
+    current = await pollResearchJob(started.job_id, onProgress);
     onProgress?.(current);
   }
 
