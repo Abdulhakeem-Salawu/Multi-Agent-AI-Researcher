@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { getHealth, getResearchRun, listResearchRuns, runResearch } from "./api/research";
+import { renderMarkdown } from "./markdown";
 import type {
   ClaimVerification,
   ResearchActivityEvent,
@@ -170,6 +171,10 @@ function formatPercent(value: number): string {
 
 function formatReviewScore(value: number | null): string {
   return value === null ? "Not scored" : value.toFixed(1) + " / 5";
+}
+
+function renderContent(value: string | null | undefined): string {
+  return renderMarkdown(value);
 }
 
 function formatDate(value: string): string {
@@ -377,7 +382,7 @@ function formatDate(value: string): string {
                 </div>
                 <div v-if="event.preview" class="activity-preview">
                   <span>INTERIM FINDINGS</span>
-                  <p>{{ event.preview }}</p>
+                  <div class="markdown-content" v-html="renderContent(event.preview)"></div>
                 </div>
                 <div v-if="event.claims?.length" class="activity-claim-list">
                   <div v-for="(claim, claimIndex) in event.claims" :key="claim.claim_id || claimIndex">
@@ -461,7 +466,7 @@ function formatDate(value: string): string {
                   <span class="report-mark">REPORT</span>
                 </div>
                 <div class="question-echo">{{ report.question }}</div>
-                <div class="answer-text">{{ report.answer }}</div>
+                <div class="answer-text markdown-content" v-html="renderContent(report.answer)"></div>
               </article>
 
               <article class="content-card verification-card">
@@ -490,7 +495,7 @@ function formatDate(value: string): string {
                     <div class="confidence-track">
                       <span :style="{ width: formatPercent(claim.confidence) }"></span>
                     </div>
-                    <p v-if="claim.reasoning" class="claim-reasoning">{{ claim.reasoning }}</p>
+                    <div v-if="claim.reasoning" class="claim-reasoning markdown-content" v-html="renderContent(claim.reasoning)"></div>
                     <div v-if="claim.supporting_evidence.length" class="evidence-snippets">
                       <div class="evidence-label positive">SUPPORTING EVIDENCE</div>
                       <blockquote v-for="(evidence, index) in claim.supporting_evidence" :key="'s-' + claim.claim_id + '-' + index">
@@ -543,7 +548,7 @@ function formatDate(value: string): string {
                   <span>{{ report.report_review.ready_for_publication ? "✓" : "!" }}</span>
                   {{ report.report_review.ready_for_publication ? "Marked ready for publication" : "Not marked ready for publication" }}
                 </div>
-                <p v-if="report.report_review.rationale" class="review-rationale">{{ report.report_review.rationale }}</p>
+                <div v-if="report.report_review.rationale" class="review-rationale markdown-content" v-html="renderContent(report.report_review.rationale)"></div>
                 <div v-if="report.report_review.issues.length" class="review-list">
                   <strong>Issues to consider</strong>
                   <ul><li v-for="(issue, index) in report.report_review.issues" :key="index">{{ issue }}</li></ul>
