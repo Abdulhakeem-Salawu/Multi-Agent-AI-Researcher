@@ -24,7 +24,10 @@ onMounted(() => {
     authUser.value = token ? "Google account" : null;
     authReady.value = true;
   });
-  watch([authReady, authUser], async () => {\n    await nextTick();\n    if (!authUser.value && authReady.value && googleButton.value) renderGoogleButton(googleButton.value);\n  }, { immediate: true });
+  watch([authReady, authUser], async () => {
+    await nextTick();
+    if (!authUser.value && authReady.value && googleButton.value) renderGoogleButton(googleButton.value);
+  }, { immediate: true });
 });
 
 const canSubmit = computed(() => question.value.trim().length >= 8 && !isRunning.value);
