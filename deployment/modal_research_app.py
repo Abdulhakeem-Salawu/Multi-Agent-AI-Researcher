@@ -7,6 +7,7 @@ import modal
 from dotenv import load_dotenv
 
 from research_agent.dependencies import build_default_dependencies
+from research_agent.activity import graph_activity_events
 from research_agent.graph import build_research_graph
 from research_agent.modal_service import create_modal_research_api
 from research_core.llm import TransformersQwen3ChatModel
@@ -99,6 +100,32 @@ base_image = (
 _cached_graph = None
 
 
+def _record_progress(
+    progress_store,
+    request_id: str,
+    *,
+    status: str | None = None,
+    stage: str | None = None,
+    new_events: list[dict] | None = None,
+) -> dict:
+    """Append bounded, user-facing events while preserving the worker's current state."""
+    current = dict(progress_store.get(request_id, {}) or {})
+    events = list(current.get("events") or [])
+    last_id = int(current.get("last_event_id") or 0)
+    for event in new_events or []:
+        last_id += 1
+        events.append({**event, "event_id": last_id})
+    current["events"] = events[-60:]
+    current["last_event_id"] = last_id
+    current["updated_at"] = datetime.now(timezone.utc).isoformat()
+    if status is not None:
+        current["status"] = status
+    if stage is not None:
+        current["stage"] = stage
+    progress_store[request_id] = current
+    return current
+
+
 def _get_research_graph():
     global _cached_graph
     if _cached_graph is None:
@@ -138,11 +165,20 @@ def run_research_task(question: str, request_id: str) -> dict:
     progress_store = modal.Dict.from_name(PROGRESS_STORE_NAME, create_if_missing=True)
     report_payload = None
     try:
-        progress_store[request_id] = {
-            "status": "running",
-            "stage": "Initialising the research workflow",
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }
+        _record_progress(
+            progress_store,
+            request_id,
+            status="running",
+            stage="Initialising the research workflow",
+            new_events=[
+                {
+                    "type": "worker_started",
+                    "title": "Research worker started",
+                    "message": "The GPU worker has started preparing the research workflow.",
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                }
+            ],
+        )
         graph = _get_research_graph()
         with track_research_run("modal_worker"), observation(
             "research.run",
@@ -158,11 +194,24 @@ def run_research_task(question: str, request_id: str) -> dict:
                 stream_mode="updates",
             ):
                 for node_name, node_update in update.items():
-                    progress_store[request_id] = {
-                        "status": "running",
-                        "stage": _STAGE_LABELS.get(node_name, f"Running {node_name}"),
-                        "updated_at": datetime.now(timezone.utc).isoformat(),
-                    }
+                    stage = _STAGE_LABELS.get(node_name, f"Running {node_name}")
+                    activity = graph_activity_events(node_name, node_update)
+                    if not activity:
+                        activity = [
+                            {
+                                "type": "stage_update",
+                                "title": stage,
+                                "message": stage + ".",
+                                "created_at": datetime.now(timezone.utc).isoformat(),
+                            }
+                        ]
+                    _record_progress(
+                        progress_store,
+                        request_id,
+                        status="running",
+                        stage=stage,
+                        new_events=activity,
+                    )
                     if node_name == "finalize" and isinstance(node_update, dict):
                         report_payload = node_update.get("report")
 
@@ -179,19 +228,39 @@ def run_research_task(question: str, request_id: str) -> dict:
                     }
                 )
         final_report = report.model_dump(mode="json")
-        progress_store[request_id] = {
-            "status": "completed",
-            "stage": "Research complete",
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }
+        _record_progress(
+            progress_store,
+            request_id,
+            status="completed",
+            stage="Research complete",
+            new_events=[
+                {
+                    "type": "worker_completed",
+                    "title": "GPU research completed",
+                    "message": (
+                        f"Completed the report with {len(report.sources)} sources and "
+                        f"{len(report.claim_verifications)} claim-verification records."
+                    ),
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                }
+            ],
+        )
         return final_report
     except Exception as exc:
-        progress_store[request_id] = {
-            "status": "failed",
-            "stage": "Research failed",
-            "error": type(exc).__name__,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }
+        _record_progress(
+            progress_store,
+            request_id,
+            status="failed",
+            stage="Research failed",
+            new_events=[
+                {
+                    "type": "worker_failed",
+                    "title": "Research worker failed",
+                    "message": f"The GPU worker stopped with {type(exc).__name__}.",
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                }
+            ],
+        )
         raise
     finally:
         flush_telemetry()
