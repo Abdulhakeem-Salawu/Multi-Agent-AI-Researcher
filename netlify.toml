@@ -4,7 +4,7 @@
   publish = "dist"
 
 [build.environment]
-  NODE_VERSION = "22.12.0"
+  NODE_VERSION = "22.12.0"\n  SECRETS_SCAN_OMIT_KEYS = "VITE_GOOGLE_OAUTH_CLIENT_ID"
 
 # Vue/Vite single-page application fallback.
 [[redirects]]
