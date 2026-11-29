@@ -47,9 +47,12 @@ def test_structured_planner_brief_preserves_facets_and_respects_query_budget():
 
     assert brief.objective.startswith("Identify emerging robotics")
     assert brief.timeframe == "2024-2026"
-    assert len(brief.facets) == 3
+    assert len(brief.facets) == 4
     assert sum(len(facet.search_queries) for facet in brief.facets) == 3
-    assert {facet.facet_id for facet in brief.facets} == {"novelty", "evidence", "adoption"}
+    assert {"novelty", "evidence", "adoption"}.issubset(
+        {facet.facet_id for facet in brief.facets}
+    )
+    assert any(facet.label == "Feasibility" for facet in brief.facets)
 
 
 def test_legacy_query_array_is_migrated_to_facet_brief():
