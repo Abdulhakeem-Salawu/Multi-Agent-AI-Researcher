@@ -50,6 +50,7 @@ export interface ResearchActivityEvent {
   claim_count?: number;
   research_rounds?: number;
   status?: string;
+  confidence?: number | null;
   overall_score?: number | null;
   ready_for_publication?: boolean | null;
   issues?: string[];
