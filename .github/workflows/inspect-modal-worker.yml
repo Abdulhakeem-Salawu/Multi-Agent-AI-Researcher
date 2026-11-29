@@ -34,27 +34,26 @@ jobs:
             exit 1
           fi
 
-          modal app logs multi-agent-ai-researcher --since 4h --tail 1000 --timestamps \
-            > "$RUNNER_TEMP/modal-app.log" 2>&1 || true
+          for call_id in \
+            fc-01M8K5PEM82G93QWC2P7WHH7R4 \
+            fc-01M8K5RKYGB42FRV627VXR2PX7; do
+            echo "===== Modal FunctionCall $call_id ====="
+            modal app logs multi-agent-ai-researcher \
+              --function-call "$call_id" --timestamps \
+              --show-function-id --show-function-call-id || true
+          done
 
           python - <<'PY'
-          import re
-          from pathlib import Path
-          p = Path(__import__("os").environ["RUNNER_TEMP"]) / "modal-app.log"
-          lines = p.read_text(errors="replace").splitlines()
-          pattern = re.compile(
-              r"traceback|exception|error:|failed|out of memory|cuda|401|403|"
-              r"unauthorized|permission denied|not found|timed? ?out|runtimeerror",
-              re.IGNORECASE,
+          import modal
+
+          progress = modal.Dict.from_name(
+              "multi-agent-ai-research-progress",
+              create_if_missing=True,
           )
-          hits = [i for i, line in enumerate(lines) if pattern.search(line)]
-          if not hits:
-              print("No obvious error lines were found in the recent Modal app logs.")
-              print("\n".join(lines[-80:]))
-          else:
-              selected = set()
-              for i in hits[-25:]:
-                  selected.update(range(max(0, i - 2), min(len(lines), i + 8)))
-              for i in sorted(selected):
-                  print(lines[i])
+          for request_id in (
+              "b6c5c070-1922-4e4a-a5bb-fb8137b340fb",
+              "d8ea7db9-71c1-4592-8e4c-18781dd72d43",
+          ):
+              print(f"===== Progress for {request_id} =====")
+              print(progress.get(request_id, {"status": "no progress record"}))
           PY
