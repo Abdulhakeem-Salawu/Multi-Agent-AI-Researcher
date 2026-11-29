@@ -10,13 +10,16 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
 from research_core.audit import audit_claims, extract_candidate_claims
-from research_core.retrieval import rank_hits
+from research_core.retrieval import rank_hits_detailed
 from research_core.schemas import (
     CandidateClaim,
     ClaimVerification,
     EvidenceSource,
     EvidenceSpan,
     ReportReview,
+    ResearchBrief,
+    ResearchFacet,
+    ResearchFacetCoverage,
     ResearchReport,
     RetrievedHit,
     SearchHit,
@@ -79,6 +82,172 @@ def _fallback_plan(question: str) -> list[str]:
         flags=re.IGNORECASE,
     )
     return _unique_strings([question, *[part.strip(" ?.,;:") for part in parts if len(part.split()) >= 3]])
+
+
+def _fallback_research_brief(question: str, max_queries: int) -> ResearchBrief:
+    """Build a deterministic, question-aware brief when model planning is unavailable."""
+    lowered = question.casefold()
+    facets: list[ResearchFacet] = [
+        ResearchFacet(
+            facet_id="direct-answer",
+            label="Direct answer and core evidence",
+            objective="Find authoritative evidence that directly answers the user's main question.",
+            search_queries=[question],
+        ),
+        ResearchFacet(
+            facet_id="mechanisms",
+            label="Mechanisms and technical detail",
+            objective="Explain how the subject works, including important methods, mechanisms or technical details.",
+            search_queries=[f"{question} how it works mechanisms methods"],
+        ),
+    ]
+    if re.search(r"compare|comparison|versus|\bvs\b|difference|trade-off", lowered):
+        facets.append(
+            ResearchFacet(
+                facet_id="comparison",
+                label="Comparison and trade-offs",
+                objective="Compare the relevant options using explicit criteria, advantages, disadvantages and trade-offs.",
+                search_queries=[f"{question} comparison differences advantages disadvantages"],
+            )
+        )
+    if re.search(r"recent|latest|new|202[4-9]|groundbreaking|emerging|breakthrough", lowered):
+        facets.append(
+            ResearchFacet(
+                facet_id="recency",
+                label="Recent developments",
+                objective="Identify recent developments and check their publication dates and maturity.",
+                search_queries=[f"{question} recent developments research papers"],
+            )
+        )
+    if re.search(r"industry|industrial|business|commercial|implement|adopt|feasib|application|impact", lowered):
+        facets.append(
+            ResearchFacet(
+                facet_id="implementation",
+                label="Implementation and real-world adoption",
+                objective="Assess practical feasibility, existing deployments, implementation barriers and remaining opportunities.",
+                search_queries=[f"{question} industry applications deployment implementation feasibility"],
+            )
+        )
+    facets.append(
+        ResearchFacet(
+            facet_id="limitations",
+            label="Limitations and counterevidence",
+            objective="Find limitations, failed approaches, conflicting evidence and unresolved questions.",
+            search_queries=[f"{question} limitations challenges counterevidence"],
+        )
+    )
+    facets = facets[:max(1, min(max_queries, 8))]
+    return ResearchBrief(
+        objective=question,
+        scope="Answer the question directly and distinguish established findings from uncertainty.",
+        required_dimensions=[facet.label for facet in facets],
+        facets=facets,
+    )
+
+
+def _coerce_research_brief(
+    payload: Any,
+    question: str,
+    max_queries: int,
+) -> ResearchBrief:
+    """Validate new structured planner output and adapt the previous JSON-array format."""
+    if isinstance(payload, list):
+        legacy_queries = _unique_strings([str(value) for value in payload])[:max_queries]
+        if not legacy_queries:
+            raise ValueError("Legacy planner output did not include any search queries.")
+        facets = [
+            ResearchFacet(
+                facet_id=f"research-{index + 1}",
+                label=f"Research direction {index + 1}",
+                objective=query,
+                search_queries=[query],
+            )
+            for index, query in enumerate(legacy_queries)
+        ]
+        return ResearchBrief(
+            objective=question,
+            scope="Answer the original question using the targeted research directions.",
+            required_dimensions=[facet.label for facet in facets],
+            facets=facets,
+        )
+
+    if not isinstance(payload, dict):
+        raise TypeError("The research planner must return a JSON object or legacy JSON array.")
+
+    candidate = dict(payload)
+    raw_facets = candidate.get("facets") or []
+    validated_facets: list[ResearchFacet] = []
+    if isinstance(raw_facets, list):
+        for index, raw_facet in enumerate(raw_facets):
+            if not isinstance(raw_facet, dict):
+                continue
+            queries = raw_facet.get("search_queries") or []
+            if isinstance(queries, str):
+                queries = [queries]
+            validated_facets.append(
+                ResearchFacet(
+                    facet_id=str(raw_facet.get("facet_id") or f"facet-{index + 1}"),
+                    label=str(raw_facet.get("label") or f"Research dimension {index + 1}"),
+                    objective=str(raw_facet.get("objective") or raw_facet.get("label") or question),
+                    search_queries=_unique_strings([str(value) for value in queries])[:4],
+                )
+            )
+
+    if not validated_facets:
+        dimensions = candidate.get("required_dimensions") or []
+        labels = _unique_strings([str(value) for value in dimensions])
+        for index, label in enumerate(labels[:max_queries]):
+            validated_facets.append(
+                ResearchFacet(
+                    facet_id=f"dimension-{index + 1}",
+                    label=label[:120],
+                    objective=f"Find evidence that addresses: {label}",
+                    search_queries=[f"{question} {label}"],
+                )
+            )
+    if not validated_facets:
+        raise ValueError("The planner did not define any answerable research facets.")
+
+    # Give every facet one targeted query before allocating any spare query budget.
+    selected: list[ResearchFacet] = []
+    query_budget = max(1, min(max_queries, 8))
+    for facet in validated_facets:
+        query = facet.search_queries[0] if facet.search_queries else (
+            f"{question} {facet.label} {facet.objective}"
+        )
+        selected.append(facet.model_copy(update={"search_queries": [query]}))
+        if len(selected) >= query_budget:
+            break
+
+    # Allocate remaining query slots to additional facet-specific formulations.
+    used_queries = {facet.search_queries[0].casefold() for facet in selected}
+    remaining = query_budget - len(selected)
+    if remaining > 0:
+        for index, facet in enumerate(validated_facets[:len(selected)]):
+            extras = [
+                query for query in facet.search_queries[1:]
+                if query.casefold() not in used_queries
+            ]
+            if extras and remaining:
+                selected[index] = selected[index].model_copy(
+                    update={"search_queries": [*selected[index].search_queries, extras[0]]}
+                )
+                used_queries.add(extras[0].casefold())
+                remaining -= 1
+            if remaining <= 0:
+                break
+
+    facets_with_ids = [
+        facet.model_copy(update={"facet_id": facet.facet_id[:40]})
+        for facet in selected
+    ]
+    candidate["facets"] = [facet.model_dump(mode="json") for facet in facets_with_ids]
+    candidate["objective"] = str(candidate.get("objective") or question)
+    candidate.setdefault(
+        "required_dimensions",
+        [facet.label for facet in facets_with_ids],
+    )
+    return ResearchBrief.model_validate(candidate)
 
 
 def _normalise_quote(text: str) -> str:
