@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { getHealth, runResearch } from "./api/research";
 import type { ClaimVerification, ResearchReport } from "./types/research";
 import { isAuthConfigured, onAuthState, signIn, signOutUser, signUp } from "./auth";
@@ -19,10 +19,11 @@ const authEmail = ref("");
 const authPassword = ref("");
 const authError = ref("");
 const authBusy = ref(false);
-let unsubscribeAuth: (() => void) | undefined;
+const unsubscribeAuth = ref<(() => void) | null>(null);
+onBeforeUnmount(() => unsubscribeAuth.value?.());
 
 onMounted(() => {
-  unsubscribeAuth = onAuthState((user) => {
+  unsubscribeAuth.value = onAuthState((user) => {
     authUser.value = user?.email ?? null;
     authReady.value = true;
   });
