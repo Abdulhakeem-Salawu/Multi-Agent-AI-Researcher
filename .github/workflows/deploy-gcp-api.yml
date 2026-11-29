@@ -81,7 +81,13 @@ jobs:
         run: |
           gcloud secrets add-iam-policy-binding modal-proxy-token-id --member="serviceAccount:$RUNTIME_SERVICE_ACCOUNT" --role=roles/secretmanager.secretAccessor --project="$PROJECT_ID"
           gcloud secrets add-iam-policy-binding modal-proxy-token-secret --member="serviceAccount:$RUNTIME_SERVICE_ACCOUNT" --role=roles/secretmanager.secretAccessor --project="$PROJECT_ID"
-      - name: Deploy private Cloud Run API
+      - name: Validate Google OAuth client configuration
+        run: |
+          if [ -z "$GOOGLE_OAUTH_CLIENT_ID" ]; then
+            echo "Set GOOGLE_OAUTH_CLIENT_ID as a GitHub repository variable before deployment." >&2
+            exit 1
+          fi
+      - name: Deploy Google-authenticated Cloud Run API
         run: |
           gcloud run deploy "$SERVICE_NAME" \
             --source=. \
