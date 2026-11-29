@@ -191,7 +191,7 @@ class ResearchRunStore:
             row = connection.execute(
                 """
                 SELECT id, created_at, updated_at, question, owner_uid,
-                       modal_call_id, status, stage, run_id, error
+                       modal_call_id, status, stage, run_id, error, events_json
                 FROM research_jobs WHERE id = ?
                 """,
                 (job_id,),
