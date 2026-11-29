@@ -738,3 +738,61 @@ h1, h2, h3, p { margin-top: 0; }
 .markdown-content th { white-space: nowrap; }
 .markdown-content img { max-width: 100%; height: auto; border-radius: 7px; }
 .markdown-content a:focus-visible { outline: 2px solid #61bba8; outline-offset: 3px; border-radius: 2px; }
+
+
+.activity-facet-list { display: grid; gap: 6px; margin-top: 8px; }
+.activity-facet {
+  display: grid;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid #e8efec;
+  border-radius: 6px;
+  background: #f9fbfa;
+}
+.activity-facet strong { color: #486477; font-size: 9px; }
+.activity-facet small { color: #8695a3; font-size: 8px; line-height: 1.45; }
+.activity-dimension-list, .activity-coverage-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.activity-dimension-list > span {
+  padding: 4px 7px;
+  color: #4f857a;
+  border: 1px solid #deeee8;
+  border-radius: 20px;
+  background: #f6fbf8;
+  font-size: 8px;
+}
+.activity-coverage-list { display: grid; }
+.activity-coverage-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #65788a;
+  font-size: 8px;
+}
+.activity-coverage-item small { margin-left: auto; color: #97a3af; font-size: 8px; }
+.coverage-covered { color: #2e9776; font-weight: 800; }
+.coverage-missing { color: #bd8050; font-weight: 800; }
+.activity-source-detail small span { margin-right: 5px; text-transform: capitalize; }
+.research-brief-summary {
+  display: grid;
+  gap: 6px;
+  margin: 15px 0 18px;
+  padding: 12px 14px;
+  border: 1px solid #e5ede9;
+  border-radius: 8px;
+  background: #f9fbfa;
+}
+.research-brief-summary > strong { color: #487f73; font-size: 9px; text-transform: uppercase; letter-spacing: .7px; }
+.research-brief-summary > p { margin: 0; color: #65788a; font-size: 10px; line-height: 1.65; }
+.report-facet-coverage { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 3px; }
+.report-facet-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  color: #687b8d;
+  border: 1px solid #e6ece9;
+  border-radius: 20px;
+  background: #fff;
+  font-size: 8px;
+}
+.report-facet-chip small { color: #9aa7b3; font-size: 7px; }
