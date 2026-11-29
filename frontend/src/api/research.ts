@@ -3,6 +3,7 @@ import type {
   HealthResponse,
   ResearchJobResponse,
   ResearchReport,
+  ResearchRunHistoryResponse,
 } from "../types/research";
 
 const configuredApiUrl = import.meta.env.VITE_API_BASE_URL?.trim();
@@ -136,6 +137,11 @@ export async function runResearch(
 
 export function getResearchRun(runId: number): Promise<ResearchReport> {
   return request<ResearchReport>(`/runs/${runId}`);
+}
+
+export function listResearchRuns(limit = 50): Promise<ResearchRunHistoryResponse> {
+  const boundedLimit = Math.max(1, Math.min(Math.trunc(limit), 100));
+  return request<ResearchRunHistoryResponse>(`/runs?limit=${boundedLimit}`);
 }
 
 export function getHealth(): Promise<HealthResponse> {
