@@ -1,0 +1,60 @@
+name: Inspect Modal worker failures
+
+on:
+  push:
+    branches:
+      - feature/langgraph-foundation
+    paths:
+      - .github/workflows/inspect-modal-worker.yml
+
+permissions:
+  contents: read
+
+jobs:
+  inspect-modal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install Modal CLI
+        run: python -m pip install -e ".[cloud]"
+      - name: Read recent GPU worker logs
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: |
+          set -euo pipefail
+          export MODAL_TOKEN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | tr -d '\r\n')"
+          export MODAL_TOKEN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | tr -d '\r\n')"
+          if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
+            echo "Modal credentials are not configured." >&2
+            exit 1
+          fi
+
+          modal app logs multi-agent-ai-researcher --since 4h --tail 1000 --timestamps \
+            > "$RUNNER_TEMP/modal-app.log" 2>&1 || true
+
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          p = Path(__import__("os").environ["RUNNER_TEMP"]) / "modal-app.log"
+          lines = p.read_text(errors="replace").splitlines()
+          pattern = re.compile(
+              r"traceback|exception|error:|failed|out of memory|cuda|401|403|"
+              r"unauthorized|permission denied|not found|timed? ?out|runtimeerror",
+              re.IGNORECASE,
+          )
+          hits = [i for i, line in enumerate(lines) if pattern.search(line)]
+          if not hits:
+              print("No obvious error lines were found in the recent Modal app logs.")
+              print("\n".join(lines[-80:]))
+          else:
+              selected = set()
+              for i in hits[-25:]:
+                  selected.update(range(max(0, i - 2), min(len(lines), i + 8)))
+              for i in sorted(selected):
+                  print(lines[i])
+          PY
