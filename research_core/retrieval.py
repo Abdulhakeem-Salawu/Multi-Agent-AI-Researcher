@@ -187,9 +187,23 @@ def rank_hits_detailed(
     if top_k < 1:
         return []
 
+    rrf_by_key: dict[str, float] = defaultdict(float)
+    for hit, contribution in zip(hits, _rrf_scores(hits)):
+        rrf_by_key[_candidate_key(hit)] += contribution
+
     unique: dict[str, RetrievedHit] = {}
     for hit in sorted(hits, key=lambda item: (item.query_index, item.result_index, str(item.url))):
-        unique.setdefault(_candidate_key(hit), hit)
+        key = _candidate_key(hit)
+        existing = unique.get(key)
+        if existing is None:
+            unique[key] = hit
+            continue
+        merged_facets = list(dict.fromkeys([*existing.facet_ids, *hit.facet_ids]))
+        preferred = hit if (
+            hit.score > existing.score
+            or len(hit.raw_content or hit.content) > len(existing.raw_content or existing.content)
+        ) else existing
+        unique[key] = preferred.model_copy(update={"facet_ids": merged_facets})
     candidates = list(unique.values())
     if not candidates:
         return []
@@ -200,7 +214,11 @@ def rank_hits_detailed(
     ]
     lexical = _normalise(_bm25_scores(question, candidates))
     provider = [max(0.0, min(1.0, float(hit.score))) for hit in candidates]
-    rrf = _rrf_scores(candidates)
+    maximum_rrf = max(rrf_by_key.values(), default=0.0)
+    rrf = [
+        rrf_by_key.get(_candidate_key(hit), 0.0) / maximum_rrf if maximum_rrf else 0.0
+        for hit in candidates
+    ]
 
     semantic: list[float] = []
     rerank: list[float] = []
