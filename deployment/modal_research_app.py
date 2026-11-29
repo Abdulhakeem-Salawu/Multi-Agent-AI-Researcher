@@ -136,13 +136,14 @@ def _get_research_graph():
 def run_research_task(question: str, request_id: str) -> dict:
     """Execute one research run as an independently managed Modal FunctionCall."""
     progress_store = modal.Dict.from_name(PROGRESS_STORE_NAME, create_if_missing=True)
-    graph = _get_research_graph()
     report_payload = None
-    progress_store[request_id] = {
-        "status": "running",
-        "stage": "Initialising the research workflow",
-    }
     try:
+        progress_store[request_id] = {
+            "status": "running",
+            "stage": "Initialising the research workflow",
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        graph = _get_research_graph()
         with track_research_run("modal_worker"), observation(
             "research.run",
             metadata={
