@@ -105,7 +105,9 @@ jobs:
             exit 1
           fi
       - name: Deploy Google-authenticated Cloud Run API
+        timeout-minutes: 25
         run: |
+          set -euo pipefail
           gcloud run deploy "$SERVICE_NAME" \
             --source=. \
             --build-service-account="projects/$PROJECT_ID/serviceAccounts/$RUNTIME_SERVICE_ACCOUNT" \
@@ -120,6 +122,49 @@ jobs:
             --max=3 \
             --timeout=900 \
             --concurrency=1 \
+            --async \
             --set-env-vars="RESEARCH_EXECUTION_BACKEND=modal,RESEARCH_STORAGE_BACKEND=firestore,RESEARCH_AUTH_REQUIRED=true,GOOGLE_OAUTH_CLIENT_ID=$GOOGLE_OAUTH_CLIENT_ID,GOOGLE_CLOUD_PROJECT=pioneering-axe-233302,MODAL_RESEARCH_TIMEOUT_SECONDS=900,MODAL_RESEARCH_URL=$MODAL_RESEARCH_URL,FRONTEND_ORIGINS=$FRONTEND_ORIGIN" \
             --set-secrets=MODAL_PROXY_TOKEN_ID=modal-proxy-token-id:latest,MODAL_PROXY_TOKEN_SECRET=modal-proxy-token-secret:latest
-          gcloud run services describe "$SERVICE_NAME" --project="$PROJECT_ID" --region="$REGION" --format='value(status.url)'
+
+          # Avoid gcloud run deploy's high-frequency Cloud Build operation polling.
+          # Poll the Cloud Run service resource every 10 seconds instead.
+          for attempt in $(seq 1 90); do
+            if service_json="$(gcloud run services describe "$SERVICE_NAME" --project="$PROJECT_ID" --region="$REGION" --format=json 2>/dev/null)"; then
+              IFS=$'\t' read -r ready latest_created latest_ready url reason message < <(
+                printf '%s' "$service_json" | python -c '
+          import json, sys
+          service = json.load(sys.stdin)
+          status = service.get("status", {})
+          conditions = status.get("conditions", [])
+          ready_condition = next((item for item in conditions if item.get("type") == "Ready"), {})
+          values = [
+              str(ready_condition.get("status", "")),
+              str(status.get("latestCreatedRevisionName", "")),
+              str(status.get("latestReadyRevisionName", "")),
+              str(status.get("url", "")),
+              str(ready_condition.get("reason", "")).replace("\\t", " ").replace("\\n", " "),
+              str(ready_condition.get("message", "")).replace("\\t", " ").replace("\\n", " "),
+          ]
+          print("\\t".join(values))
+          '
+              )
+
+              if [ "$ready" = "True" ] && [ -n "$latest_created" ] && [ "$latest_created" = "$latest_ready" ]; then
+                echo "Cloud Run service is ready: $url"
+                exit 0
+              fi
+
+              if [ "$ready" = "False" ] && [[ "$reason" =~ (RevisionFailed|BuildFailed|ContainerFailedToStart|HealthCheckContainerError|ContainerMissing) ]]; then
+                echo "Cloud Run reported a terminal readiness failure: $reason" >&2
+                echo "$message" >&2
+                exit 1
+              fi
+            fi
+
+            echo "Waiting for Cloud Run revision readiness (attempt $attempt/90)..."
+            sleep 10
+          done
+
+          echo "Timed out waiting for Cloud Run service readiness." >&2
+          gcloud run services describe "$SERVICE_NAME" --project="$PROJECT_ID" --region="$REGION" --format=yaml
+          exit 1
