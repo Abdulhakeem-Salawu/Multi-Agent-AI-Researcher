@@ -311,3 +311,18 @@ Large dataset and BrowseComp-Plus corpus downloads are made directly by Modal wo
 The GCP backend uses the existing Firestore Native `(default)` database in `us-central1`, not Cloud SQL. This database was already present in project `pioneering-axe-233302` and is marked as the project's free-tier database. The API uses the `FirestoreResearchRunStore` when `RESEARCH_STORAGE_BACKEND=firestore`; local development keeps SQLite.
 
 Firestore Standard free quota currently includes 1 GiB stored data, 50,000 document reads/day, 20,000 writes/day, 20,000 deletes/day, and 10 GiB outbound transfer/month. This is a usage allowance, not a billing cap: usage beyond the allowance is billable when the project has billing enabled. Avoid enabling TTL, backups, PITR or restore features without checking their separate charges. Cloud Run is configured to scale to zero and the backend deployment is private by default. See [deployment/cloud-run.md](deployment/cloud-run.md).
+
+## Production web authentication
+
+The Vue application supports Firebase Email/Password authentication. The FastAPI API verifies Firebase ID tokens and stores research-run ownership IDs so signed-in users cannot retrieve other users' run records.
+
+Before deploying to Netlify or Cloud Run:
+
+1. In Firebase Console, add Firebase to project `pioneering-axe-233302` and register a Web app.
+2. In Authentication > Sign-in method, enable Email/Password.
+3. In Authentication > Settings, add `multi-agent-ai-researcher-424q.netlify.app` to authorized domains.
+4. Set the public Firebase Web-app configuration variables in Netlify: `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, and `VITE_FIREBASE_APP_ID`. These are client config values, not server secrets.
+5. The Cloud Run deployment sets `RESEARCH_AUTH_REQUIRED=true` and `FIREBASE_AUTH_PROJECT_ID=pioneering-axe-233302`. The service may accept HTTP requests at the platform level, but research routes fail closed unless a Firebase ID token verifies. Health remains public.
+6. Set `VITE_API_BASE_URL` in Netlify to the deployed Cloud Run service URL after deployment. The API CORS allow-list is configured for the Netlify site.
+
+Firebase Authentication must be configured in the project before deploying the API; otherwise token verification will fail closed.
