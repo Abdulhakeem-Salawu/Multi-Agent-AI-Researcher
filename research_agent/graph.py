@@ -1082,18 +1082,25 @@ def build_research_graph(
         try:
             raw = complete(
                 "report-reviewer",
-                "You are an independent research-report quality reviewer. Assess the whole report, not "
-                "individual model performance. Use only the report, source metadata and supplied claim "
-                "verification results. Evaluate completeness, analytical depth, citation quality, source "
-                "coverage, treatment of disagreement, limitations and clarity. Do not invent factual "
-                "corrections, and do not change or override any claim-verification status. Return only a "
-                "JSON object with overall_score, completeness_score, analytical_depth_score, "
-                "citation_quality_score (each 0 to 5), ready_for_publication (boolean), strengths (array), "
-                "issues (array), and rationale. Any contradicted, insufficient_evidence or uncertain "
-                "claim should prevent a ready_for_publication decision.",
+                "You are an independent research-report quality reviewer. Assess whether the report "
+                "satisfies the user's original objective, not merely whether it is well written. Compare "
+                "the report against the research brief and required facets. Evaluate question relevance, "
+                "facet coverage, completeness, analytical depth, citation quality, source coverage, "
+                "treatment of disagreement, limitations and unsupported digressions. Penalize material "
+                "outside the requested scope. A factually correct report that misses the user's objective "
+                "must receive a low relevance score. Use only the report, brief, source metadata and supplied "
+                "claim-verification results. Do not invent factual corrections, and do not change or override "
+                "any claim-verification status. Return only a JSON object with overall_score, "
+                "completeness_score, analytical_depth_score, citation_quality_score, "
+                "question_relevance_score and facet_coverage_score (each 0 to 5), "
+                "ready_for_publication (boolean), strengths (array), issues (array), and rationale. "
+                "Any contradicted, insufficient_evidence or uncertain claim, or any missing required "
+                "facet, should prevent a ready_for_publication decision.",
                 json.dumps(
                     {
                         "question": state["question"],
+                        "research_brief": state.get("research_brief") or {},
+                        "facet_coverage": state.get("facet_coverage") or [],
                         "report": state.get("draft_answer", ""),
                         "sources": [
                             {
@@ -1119,12 +1126,18 @@ def build_research_graph(
                 for item in current_verifications
                 if item.get("status") != "supported"
             ]
-            if unresolved_claims and review.ready_for_publication:
+            missing_facets = [
+                item for item in state.get("facet_coverage", [])
+                if item.get("status") != "covered"
+            ]
+            if (unresolved_claims or missing_facets) and review.ready_for_publication:
                 review.ready_for_publication = False
                 review.issues = _unique_strings(
                     review.issues
                     + [
                         "Publication readiness was overridden because one or more claims remain unverified."
+                        if unresolved_claims
+                        else "Publication readiness was overridden because one or more required research dimensions remain uncovered."
                     ]
                 )
             return {"report_review": review.model_dump(mode="json")}
