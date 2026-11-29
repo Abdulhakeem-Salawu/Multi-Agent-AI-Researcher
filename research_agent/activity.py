@@ -1,0 +1,195 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+
+def _excerpt(value: Any, limit: int = 480) -> str:
+    text = " ".join(str(value or "").split())
+    return text[:limit] + ("…" if len(text) > limit else "")
+
+
+def _event(event_type: str, title: str, message: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "type": event_type,
+        "title": title,
+        "message": message,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        **fields,
+    }
+
+
+def graph_activity_events(node_name: str, update: Any) -> list[dict[str, Any]]:
+    """Convert public LangGraph node outputs into concise, user-facing activity events.
+
+    Events contain search queries, retrieved source metadata/excerpts and structured
+    findings. They intentionally do not contain prompts, model chain-of-thought or
+    internal dependency/configuration data.
+    """
+    if not isinstance(update, dict):
+        return []
+
+    events: list[dict[str, Any]] = []
+
+    if node_name in {"planner", "gap_planner"}:
+        tasks = update.get("tasks") or []
+        for task in tasks:
+            if not isinstance(task, dict):
+                continue
+            query = str(task.get("query") or "").strip()
+            if query:
+                events.append(
+                    _event(
+                        "search_started",
+                        "Searching for evidence",
+                        f'Looking up sources for: "{query}"',
+                        query=query,
+                        query_index=task.get("query_index"),
+                    )
+                )
+
+    elif node_name == "researcher":
+        results = update.get("search_results") or []
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            query = str(item.get("query") or "Research sources")
+            grouped.setdefault(query, []).append(
+                {
+                    "title": _excerpt(item.get("title") or "Untitled source", 180),
+                    "url": str(item.get("url") or ""),
+                    "published_date": item.get("published_date"),
+                    "excerpt": _excerpt(item.get("raw_content") or item.get("content")),
+                }
+            )
+        for query, sources in grouped.items():
+            events.append(
+                _event(
+                    "sources_found",
+                    f"Found {len(sources)} source{'s' if len(sources) != 1 else ''}",
+                    f'Retrieved {len(sources)} source{"s" if len(sources) != 1 else ""} for: "{query}"',
+                    query=query,
+                    sources=sources[:8],
+                )
+            )
+        errors = update.get("search_errors") or []
+        if errors:
+            events.append(
+                _event(
+                    "search_warning",
+                    "A search needs attention",
+                    f"{len(errors)} search operation(s) could not return results.",
+                    count=len(errors),
+                )
+            )
+
+    elif node_name == "rank_evidence":
+        sources = []
+        for item in (update.get("ranked_results") or [])[:10]:
+            if isinstance(item, dict):
+                sources.append(
+                    {
+                        "source_id": item.get("source_id"),
+                        "title": _excerpt(item.get("title"), 180),
+                        "url": str(item.get("url") or ""),
+                        "excerpt": _excerpt(item.get("evidence_text") or item.get("content")),
+                        "relevance_score": item.get("relevance_score"),
+                    }
+                )
+        events.append(
+            _event(
+                "evidence_ranked",
+                "Evidence selected",
+                f"The agent ranked {len(sources)} source(s) for the report.",
+                sources=sources,
+            )
+        )
+
+    elif node_name == "writer" and update.get("draft_answer"):
+        draft = str(update["draft_answer"])
+        events.append(
+            _event(
+                "interim_findings",
+                "Interim findings are ready",
+                "The research writer has produced an evidence-linked draft for verification.",
+                preview=_excerpt(draft, 1800),
+            )
+        )
+
+    elif node_name == "claim_extraction":
+        claims = []
+        for item in (update.get("claim_candidates") or [])[:12]:
+            if isinstance(item, dict):
+                claims.append(
+                    {
+                        "claim_id": item.get("claim_id"),
+                        "claim": _excerpt(item.get("claim"), 320),
+                        "source_ids": item.get("cited_source_ids") or [],
+                    }
+                )
+        if claims:
+            events.append(
+                _event(
+                    "claims_extracted",
+                    "Claims identified for verification",
+                    f"The agent extracted {len(claims)} candidate claim(s) for evidence checks.",
+                    claims=claims,
+                )
+            )
+
+    elif node_name == "claim_verifier":
+        for claim_id, item in (update.get("verification_results") or {}).items():
+            if not isinstance(item, dict):
+                continue
+            events.append(
+                _event(
+                    "claim_verified",
+                    "Claim verification completed",
+                    f"Verification result: {str(item.get('status') or 'unknown').replace('_', ' ')}.",
+                    claim_id=claim_id,
+                    claim=_excerpt(item.get("claim"), 320),
+                    status=item.get("status"),
+                    confidence=item.get("confidence"),
+                    reasoning=_excerpt(item.get("reasoning"), 520),
+                    supporting_evidence=[
+                        _excerpt(span.get("quote"), 240)
+                        for span in (item.get("supporting_evidence") or [])[:2]
+                        if isinstance(span, dict)
+                    ],
+                    contradicting_evidence=[
+                        _excerpt(span.get("quote"), 240)
+                        for span in (item.get("contradicting_evidence") or [])[:2]
+                        if isinstance(span, dict)
+                    ],
+                )
+            )
+
+    elif node_name == "report_reviewer" and isinstance(update.get("report_review"), dict):
+        review = update["report_review"]
+        events.append(
+            _event(
+                "report_review",
+                "Report quality review completed",
+                _excerpt(review.get("rationale") or "The report reviewer returned its assessment.", 520),
+                status=review.get("status"),
+                overall_score=review.get("overall_score"),
+                ready_for_publication=review.get("ready_for_publication"),
+                issues=[_excerpt(value, 200) for value in (review.get("issues") or [])[:4]],
+            )
+        )
+
+    elif node_name == "finalize" and isinstance(update.get("report"), dict):
+        report = update["report"]
+        events.append(
+            _event(
+                "report_ready",
+                "Research report assembled",
+                "The final report has been assembled from the retrieved evidence and verification results.",
+                source_count=len(report.get("sources") or []),
+                claim_count=len(report.get("claim_verifications") or []),
+                research_rounds=report.get("research_rounds", 0),
+            )
+        )
+
+    return events
