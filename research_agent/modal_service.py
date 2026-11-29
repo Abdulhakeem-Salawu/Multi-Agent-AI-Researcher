@@ -59,7 +59,13 @@ def create_modal_research_api(
         try:
             return loader(job_id)
         except Exception as exc:
-            raise HTTPException(status_code=404, detail="Research job was not found.") from exc
+            # FunctionCall IDs are created by Modal moments before polling starts.
+            # Treat control-plane lookup errors as transient; a bad first poll must
+            # not terminate a healthy GPU job.
+            raise HTTPException(
+                status_code=503,
+                detail="Modal could not check this research job yet. Please retry.",
+            ) from exc
 
     @api.get("/health")
     def health() -> dict[str, str]:
@@ -108,27 +114,73 @@ def create_modal_research_api(
         function_call = load_call(job_id)
         try:
             result = function_call.get(timeout=0)
-        except modal.exception.TimeoutError:
-            progress = progress_for(job_id)
-            return {
-                "job_id": job_id,
-                "status": progress.get("status", "running"),
-                "stage": progress.get("stage", "Research is running on the GPU"),
-            }
-        except Exception as exc:  # noqa: BLE001 - worker failures must be reported as job failures
+        except modal.exception.FunctionTimeoutError as exc:
             progress = progress_for(job_id)
             request_id = progress.get("request_id")
             if progress_store is not None and request_id:
                 progress_store[request_id] = {
                     "status": "failed",
-                    "stage": "Research failed",
+                    "stage": "Research timed out",
+                    "error": "The GPU research task exceeded its execution timeout.",
                 }
             return {
                 "job_id": job_id,
                 "status": "failed",
-                "stage": "Research failed",
-                "error": f"Research execution failed ({type(exc).__name__}).",
+                "stage": "Research timed out",
+                "error": "The GPU research task exceeded its execution timeout.",
             }
+        except modal.exception.TimeoutError:
+            progress = progress_for(job_id)
+            progress_status = progress.get("status")
+            if progress_status == "failed":
+                return {
+                    "job_id": job_id,
+                    "status": "failed",
+                    "stage": progress.get("stage", "Research failed"),
+                    "error": progress.get("error", "The GPU research task failed."),
+                }
+            if progress_status == "completed":
+                # The worker writes its completion marker just before Modal
+                # publishes the FunctionCall output. Keep polling until the
+                # actual report payload is available.
+                return {
+                    "job_id": job_id,
+                    "status": "running",
+                    "stage": "Finalising the completed research report",
+                }
+            return {
+                "job_id": job_id,
+                "status": progress_status if progress_status in {"queued", "running"} else "running",
+                "stage": progress.get("stage", "Research is running on the GPU"),
+            }
+        except Exception as exc:  # noqa: BLE001 - status checks can fail transiently
+            progress = progress_for(job_id)
+            progress_status = progress.get("status")
+            if progress_status == "failed":
+                return {
+                    "job_id": job_id,
+                    "status": "failed",
+                    "stage": progress.get("stage", "Research failed"),
+                    "error": progress.get("error") or f"Research execution failed ({type(exc).__name__}).",
+                }
+            if progress_status == "completed":
+                return {
+                    "job_id": job_id,
+                    "status": "running",
+                    "stage": "Finalising the completed research report",
+                }
+            if progress_status in {"queued", "running"}:
+                # Do not convert a transient Modal control-plane error into a
+                # terminal failure while the worker is still making progress.
+                return {
+                    "job_id": job_id,
+                    "status": progress_status,
+                    "stage": progress.get("stage", "Research is running on the GPU"),
+                }
+            raise HTTPException(
+                status_code=503,
+                detail="Modal temporarily could not check this research job. Please retry.",
+            ) from exc
 
         try:
             report = ResearchReport.model_validate(result)
