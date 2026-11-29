@@ -114,7 +114,7 @@ def create_modal_research_api(
         function_call = load_call(job_id)
         try:
             result = function_call.get(timeout=0)
-        except modal.exception.FunctionTimeoutError as exc:
+        except modal.exception.FunctionTimeoutError:
             progress = progress_for(job_id)
             request_id = progress.get("request_id")
             if progress_store is not None and request_id:
@@ -153,7 +153,7 @@ def create_modal_research_api(
                 "status": progress_status if progress_status in {"queued", "running"} else "running",
                 "stage": progress.get("stage", "Research is running on the GPU"),
             }
-        except Exception as exc:  # noqa: BLE001 - status checks can fail transiently
+        except Exception as exc:
             progress = progress_for(job_id)
             progress_status = progress.get("status")
             if progress_status == "failed":
