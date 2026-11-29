@@ -13,9 +13,9 @@ from .schemas import ResearchReport
 class ResearchRunStorage(Protocol):
     """Persistence contract shared by local SQLite and managed cloud storage."""
 
-    def save(self, report: ResearchReport) -> int: ...
+    def save(self, report: ResearchReport, owner_uid: str | None = None) -> int: ...
 
-    def get(self, run_id: int) -> dict | None: ...
+    def get(self, run_id: int, owner_uid: str | None = None) -> dict | None: ...
 
 
 class ResearchRunStore:
@@ -31,10 +31,14 @@ class ResearchRunStore:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     created_at TEXT NOT NULL,
                     question TEXT NOT NULL,
-                    report_json TEXT NOT NULL
+                    report_json TEXT NOT NULL,
+                    owner_uid TEXT
                 )
                 """
             )
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(research_runs)")}
+            if "owner_uid" not in columns:
+                connection.execute("ALTER TABLE research_runs ADD COLUMN owner_uid TEXT")
             connection.commit()
 
     def _connect(self) -> sqlite3.Connection:
@@ -42,28 +46,29 @@ class ResearchRunStore:
         connection.execute("PRAGMA journal_mode=WAL")
         return connection
 
-    def save(self, report: ResearchReport) -> int:
+    def save(self, report: ResearchReport, owner_uid: str | None = None) -> int:
         payload = report.model_dump(mode="json")
         payload["run_id"] = None
         with closing(self._connect()) as connection:
             cursor = connection.execute(
-                "INSERT INTO research_runs(created_at, question, report_json) VALUES (?, ?, ?)",
+                "INSERT INTO research_runs(created_at, question, report_json, owner_uid) VALUES (?, ?, ?, ?)",
                 (
                     report.created_at.isoformat(),
                     report.question,
                     json.dumps(payload, ensure_ascii=False),
+                    owner_uid,
                 ),
             )
             connection.commit()
             return int(cursor.lastrowid)
 
-    def get(self, run_id: int) -> dict | None:
+    def get(self, run_id: int, owner_uid: str | None = None) -> dict | None:
         with closing(self._connect()) as connection:
             row = connection.execute(
-                "SELECT report_json FROM research_runs WHERE id = ?",
+                "SELECT report_json, owner_uid FROM research_runs WHERE id = ?",
                 (run_id,),
             ).fetchone()
-        if row is None:
+        if row is None or (owner_uid is not None and row[1] != owner_uid):
             return None
         payload = json.loads(row[0])
         payload["run_id"] = run_id
@@ -88,7 +93,7 @@ class FirestoreResearchRunStore:
         self._runs = self._client.collection("research_runs")
         self._counter = self._client.collection("_system").document("research_run_counter")
 
-    def save(self, report: ResearchReport) -> int:
+    def save(self, report: ResearchReport, owner_uid: str | None = None) -> int: 
         payload = report.model_dump(mode="json")
         payload["run_id"] = None
         report_json = json.dumps(payload, ensure_ascii=False)
@@ -96,6 +101,7 @@ class FirestoreResearchRunStore:
             "created_at": report.created_at.isoformat(),
             "question": report.question,
             "report_json": report_json,
+            "owner_uid": owner_uid,
         }
 
         @self._firestore.transactional
@@ -109,13 +115,15 @@ class FirestoreResearchRunStore:
 
         return int(save_transaction(self._client.transaction()))
 
-    def get(self, run_id: int) -> dict | None:
+    def get(self, run_id: int, owner_uid: str | None = None) -> dict | None:
         if run_id < 1:
             return None
         snapshot = self._runs.document(str(run_id)).get()
         if not snapshot.exists:
             return None
         data = snapshot.to_dict() or {}
+        if owner_uid is not None and data.get("owner_uid") != owner_uid:
+            return None
         try:
             payload = json.loads(data["report_json"])
         except (KeyError, TypeError, json.JSONDecodeError) as exc:
