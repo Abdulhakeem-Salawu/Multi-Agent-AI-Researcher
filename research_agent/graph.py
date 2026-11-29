@@ -777,7 +777,16 @@ def build_research_graph(
     def dispatch_claim_verification(state: ResearchState):
         candidates = state.get("claim_candidates", [])
         if not candidates:
-            return "report_reviewer"
+            missing_facets = [
+                item for item in state.get("facet_coverage", [])
+                if item.get("status") != "covered"
+            ]
+            can_research = (
+                llm is not None
+                and int(state.get("research_round", 0))
+                < int(state.get("max_research_rounds", 0))
+            )
+            return "gap_planner" if missing_facets and can_research else "report_reviewer"
         sources = state.get("ranked_results", [])
         return [
             Send(
@@ -1272,7 +1281,7 @@ def build_research_graph(
     builder.add_conditional_edges(
         "claim_extraction",
         dispatch_claim_verification,
-        ["claim_verifier", "report_reviewer"],
+        ["claim_verifier", "report_reviewer", "gap_planner"],
     )
     builder.add_edge("claim_verifier", "verification_aggregate")
     builder.add_conditional_edges(
