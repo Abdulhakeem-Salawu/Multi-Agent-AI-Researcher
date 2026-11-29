@@ -151,7 +151,6 @@ def graph_activity_events(node_name: str, update: Any) -> list[dict[str, Any]]:
                     claim=_excerpt(item.get("claim"), 320),
                     status=item.get("status"),
                     confidence=item.get("confidence"),
-                    reasoning=_excerpt(item.get("reasoning"), 520),
                     supporting_evidence=[
                         _excerpt(span.get("quote"), 240)
                         for span in (item.get("supporting_evidence") or [])[:2]
