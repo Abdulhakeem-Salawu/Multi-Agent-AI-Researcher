@@ -101,7 +101,7 @@ def _fallback_research_brief(question: str, max_queries: int) -> ResearchBrief:
             r"mechanism|technical detail|architecture|working principle|explain how|how it works",
             lowered,
         )
-    ) and not bool(re.match(r"^how\\s+(?:does|do|can|could|is|are|will|would)\\b", lowered))
+    ) and not bool(re.match(r"^how\s+(?:does|do|can|could|is|are|will|would)\b", lowered))
     if asks_for_mechanisms:
         facets.append(
             ResearchFacet(
