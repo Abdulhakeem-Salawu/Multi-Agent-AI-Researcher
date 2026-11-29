@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from research_agent.dependencies import ResearchDependencies
 from research_agent.graph import (
+    build_research_graph,
     _coerce_research_brief,
     _fallback_research_brief,
-    build_research_graph,
 )
 from research_core.schemas import SearchHit
 from research_core.search import StaticSearchProvider
