@@ -362,6 +362,15 @@ function formatDate(value: string): string {
                   <span>SEARCH</span>
                   {{ event.query }}
                 </div>
+                <div v-if="event.facets?.length" class="activity-facet-list">
+                  <div v-for="facet in event.facets" :key="facet.facet_id" class="activity-facet">
+                    <strong>{{ facet.label }}</strong>
+                    <small v-if="facet.objective">{{ facet.objective }}</small>
+                  </div>
+                </div>
+                <div v-if="event.required_dimensions?.length" class="activity-dimension-list">
+                  <span v-for="dimension in event.required_dimensions" :key="dimension">{{ dimension }}</span>
+                </div>
                 <div v-if="event.sources?.length" class="activity-source-list">
                   <a
                     v-for="(source, sourceIndex) in event.sources"
@@ -376,6 +385,16 @@ function formatDate(value: string): string {
                       <strong>{{ source.title || "Retrieved source" }}</strong>
                       <small v-if="source.published_date">{{ source.published_date }}</small>
                       <small v-if="source.excerpt">{{ source.excerpt }}</small>
+                      <small v-if="source.relevance_score !== undefined && source.relevance_score !== null">
+                        Relevance {{ Math.round(source.relevance_score * 100) }}%
+                      </small>
+                      <small v-if="source.facet_ids?.length">Research dimensions: {{ source.facet_ids.join(", ") }}</small>
+                      <small v-if="source.retrieval_components">
+                        Ranking signals:
+                        <span v-for="(score, signal) in source.retrieval_components" :key="signal">
+                          {{ signal }} {{ Math.round(score * 100) }}%
+                        </span>
+                      </small>
                     </span>
                     <span v-if="source.url" class="activity-open">↗</span>
                   </a>
@@ -388,6 +407,15 @@ function formatDate(value: string): string {
                   <div v-for="(claim, claimIndex) in event.claims" :key="claim.claim_id || claimIndex">
                     <span v-if="claim.claim_id">{{ claim.claim_id }}</span>
                     {{ claim.claim }}
+                  </div>
+                </div>
+                <div v-if="event.facet_coverage?.length" class="activity-coverage-list">
+                  <div v-for="facet in event.facet_coverage" :key="facet.facet_id" class="activity-coverage-item">
+                    <span :class="facet.status === 'covered' ? 'coverage-covered' : 'coverage-missing'">
+                      {{ facet.status === "covered" ? "✓" : "!" }}
+                    </span>
+                    <span>{{ facet.label }}</span>
+                    <small>{{ facet.source_count }} sources</small>
                   </div>
                 </div>
                 <div v-if="event.status" class="activity-status">
@@ -466,6 +494,19 @@ function formatDate(value: string): string {
                   <span class="report-mark">REPORT</span>
                 </div>
                 <div class="question-echo">{{ report.question }}</div>
+                <div v-if="report.research_brief" class="research-brief-summary">
+                  <strong>Research objective</strong>
+                  <p>{{ report.research_brief.objective }}</p>
+                  <div v-if="report.facet_coverage?.length" class="report-facet-coverage">
+                    <div v-for="facet in report.facet_coverage" :key="facet.facet_id" class="report-facet-chip">
+                      <span :class="facet.status === 'covered' ? 'coverage-covered' : 'coverage-missing'">
+                        {{ facet.status === "covered" ? "✓" : "!" }}
+                      </span>
+                      {{ facet.label }}
+                      <small>{{ facet.source_count }}</small>
+                    </div>
+                  </div>
+                </div>
                 <div class="answer-text markdown-content" v-html="renderContent(report.answer)"></div>
               </article>
 
