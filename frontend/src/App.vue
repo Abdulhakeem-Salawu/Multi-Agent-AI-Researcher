@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { getHealth, runResearch } from "./api/research";
-import type { ClaimVerification, ResearchReport } from "./types/research";
+import { getHealth, getResearchRun, listResearchRuns, runResearch } from "./api/research";
+import type {
+  ClaimVerification,
+  ResearchActivityEvent,
+  ResearchReport,
+  ResearchRunSummary,
+} from "./types/research";
 import { isAuthConfigured, onAuthState, renderGoogleButton, signOutUser } from "./auth";
 
 type ApiStatus = "checking" | "online" | "offline";
@@ -11,6 +16,12 @@ const report = ref<ResearchReport | null>(null);
 const isRunning = ref(false);
 const researchStage = ref("Submitting your request to the research queue");
 const errorMessage = ref("");
+const activityEvents = ref<ResearchActivityEvent[]>([]);
+const activeView = ref<"workspace" | "history">("workspace");
+const historyRuns = ref<ResearchRunSummary[]>([]);
+const historyLoading = ref(false);
+const historyError = ref("");
+const loadingRunId = ref<number | null>(null);
 const apiStatus = ref<ApiStatus>("checking");
 const authConfigured = isAuthConfigured();
 const authUser = ref<string | null>(null);
@@ -54,7 +65,47 @@ onMounted(async () => {
 async function logout(): Promise<void> {
   signOutUser();
   report.value = null;
+  activityEvents.value = [];
+  historyRuns.value = [];
   question.value = "";
+  activeView.value = "workspace";
+}
+
+async function openHistory(): Promise<void> {
+  activeView.value = "history";
+  historyError.value = "";
+  historyLoading.value = true;
+  try {
+    const response = await listResearchRuns(50);
+    historyRuns.value = response.items;
+    apiStatus.value = "online";
+  } catch (error) {
+    historyError.value = error instanceof Error ? error.message : "Could not load your research history.";
+  } finally {
+    historyLoading.value = false;
+  }
+}
+
+function showWorkspace(): void {
+  activeView.value = "workspace";
+}
+
+async function openSavedRun(run: ResearchRunSummary): Promise<void> {
+  loadingRunId.value = run.run_id;
+  historyError.value = "";
+  try {
+    const savedReport = await getResearchRun(run.run_id);
+    report.value = savedReport;
+    activityEvents.value = savedReport.activity_events || run.activity_events || [];
+    question.value = "";
+    errorMessage.value = "";
+    activeView.value = "workspace";
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  } catch (error) {
+    historyError.value = error instanceof Error ? error.message : "Could not open this research report.";
+  } finally {
+    loadingRunId.value = null;
+  }
 }
 
 async function submitResearch(): Promise<void> {
@@ -63,6 +114,8 @@ async function submitResearch(): Promise<void> {
 
   errorMessage.value = "";
   report.value = null;
+  activityEvents.value = [];
+  activeView.value = "workspace";
   researchStage.value = "Submitting your request to the research queue";
   isRunning.value = true;
 
@@ -75,8 +128,13 @@ async function submitResearch(): Promise<void> {
             ? "Research is running"
             : "Submitting your research request"
       );
+      if (job.events?.length) activityEvents.value = job.events;
     });
+    activityEvents.value = report.value.activity_events || activityEvents.value;
     apiStatus.value = "online";
+    void listResearchRuns(50).then((response) => {
+      historyRuns.value = response.items;
+    }).catch(() => undefined);
   } catch (error) {
     errorMessage.value =
       error instanceof Error ? error.message : "An unexpected error occurred while running research.";
@@ -87,7 +145,9 @@ async function submitResearch(): Promise<void> {
 }
 
 function startNewResearch(): void {
+  activeView.value = "workspace";
   report.value = null;
+  activityEvents.value = [];
   researchStage.value = "Submitting your request to the research queue";
   errorMessage.value = "";
   question.value = "";
