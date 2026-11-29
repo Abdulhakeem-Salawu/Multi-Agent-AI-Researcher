@@ -44,6 +44,7 @@ gcloud iam service-accounts add-iam-policy-binding "$RUNTIME_SA" \
 # Use the dedicated application runtime identity for this service's source
 # build instead of impersonating the project-wide Compute Engine default SA.
 # The deployment workflow passes this explicitly with --build-service-account.
+# Grant builder and runtime roles.
 for role in roles/run.builder roles/datastore.user roles/logging.logWriter roles/monitoring.metricWriter; do
   gcloud projects add-iam-policy-binding "$PROJECT_ID" \
     --member="serviceAccount:$RUNTIME_SA" \
