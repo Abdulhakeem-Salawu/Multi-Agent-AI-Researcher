@@ -23,6 +23,9 @@ class ResearchSettings:
     max_research_rounds: int = 1
     retrieval_mode: str = "hybrid"
     database_path: str = "data/research_runs.sqlite3"
+    reranker_enabled: bool = True
+    semantic_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
+    reranker_model_name: str = "cross-encoder/ms-marco-MiniLM-L6-v2"
 
     @classmethod
     def from_environment(cls) -> ResearchSettings:
@@ -39,6 +42,16 @@ class ResearchSettings:
             max_research_rounds=max(0, min(3, int(os.getenv("MAX_RESEARCH_ROUNDS", "1")))),
             retrieval_mode=os.getenv("RETRIEVAL_MODE", "hybrid"),
             database_path=os.getenv("RESEARCH_DB_PATH", "data/research_runs.sqlite3"),
+            reranker_enabled=os.getenv("RETRIEVAL_RERANKER_ENABLED", "true").strip().lower()
+            in {"1", "true", "yes", "on"},
+            semantic_model_name=os.getenv(
+                "RETRIEVAL_SEMANTIC_MODEL",
+                "sentence-transformers/all-MiniLM-L6-v2",
+            ),
+            reranker_model_name=os.getenv(
+                "RETRIEVAL_RERANKER_MODEL",
+                "cross-encoder/ms-marco-MiniLM-L6-v2",
+            ),
         )
 
 
@@ -55,6 +68,8 @@ class ResearchDependencies:
     search_provider_name: str = "custom"
     max_question_chars: int = 2000
     store: ResearchRunStorage | None = None
+    semantic_scorer: object | None = None
+    reranker: object | None = None
 
 
 def build_default_dependencies(
@@ -63,6 +78,8 @@ def build_default_dependencies(
     search_provider_name: str = "tavily",
     llm: ChatModel | None = None,
     llm_model: str | None = None,
+    semantic_scorer: object | None = None,
+    reranker: object | None = None,
     store_results: bool = True,
 ) -> ResearchDependencies:
     settings = ResearchSettings.from_environment()
@@ -99,4 +116,6 @@ def build_default_dependencies(
         search_provider_name=search_provider_name,
         max_question_chars=2000,
         store=build_run_store(settings.database_path) if store_results else None,
+        semantic_scorer=semantic_scorer,
+        reranker=reranker,
     )
