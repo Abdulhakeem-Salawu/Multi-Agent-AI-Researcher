@@ -10,10 +10,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: modal-gpu-snapshot-smoke
+  cancel-in-progress: true
+
 jobs:
   snapshot-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -40,5 +44,6 @@ jobs:
                   value = "".join(os.environ[key].splitlines()).strip()
                   output.write(key + "=" + value + chr(10))
           PY
-      - name: Run five scale-to-zero snapshot probes
-        run: python deployment/run_modal_snapshot_smoke.py
+      - name: Run one isolated snapshot cold-start probe
+        timeout-minutes: 15
+        run: python -u deployment/run_modal_snapshot_smoke.py
