@@ -37,6 +37,17 @@ def test_qwen35_vllm_command_uses_awq_text_only_bf16_mtp_configuration():
     }
 
 
+def test_qwen35_vllm_sleep_mode_is_explicitly_opt_in():
+    standard = build_qwen35_vllm_command(revision="main")
+    snapshot = build_qwen35_vllm_command(revision="main", enable_sleep_mode=True)
+
+    assert "--enable-sleep-mode" not in standard
+    assert "--enable-sleep-mode" in snapshot
+    assert _option_value(snapshot, "--speculative-config") == _option_value(
+        standard, "--speculative-config"
+    )
+
+
 def test_qwen35_vllm_command_accepts_overrides():
     command = build_qwen35_vllm_command(
         revision="main",
