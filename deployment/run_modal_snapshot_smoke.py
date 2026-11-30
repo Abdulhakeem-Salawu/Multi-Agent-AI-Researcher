@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import time
-from time import perf_counter
 
 import modal
 
@@ -19,9 +18,9 @@ def main() -> None:
     # The experimental worker has scaledown_window=5. Waiting 15 seconds after
     # each completed call gives Modal time to scale to zero before the next call.
     for attempt in range(1, 4):
-        started = perf_counter()
+        started = time.perf_counter()
         result = worker.run_smoke_test.remote()
-        elapsed = round(perf_counter() - started, 3)
+        elapsed = round(time.perf_counter() - started, 3)
         if result.get("status") != "ok":
             raise RuntimeError(f"Snapshot smoke test {attempt} returned an unexpected status: {result}")
         item = {
