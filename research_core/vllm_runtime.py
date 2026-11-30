@@ -15,6 +15,7 @@ def build_qwen35_vllm_command(
     gpu_memory_utilization: float = 0.88,
     host: str = "127.0.0.1",
     port: int = 8000,
+    enable_sleep_mode: bool = False,
 ) -> list[str]:
     """Build a text-only vLLM command for Qwen3.5 AWQ INT4 with its BF16 MTP head."""
     if not model_id or "/" not in model_id or any(char.isspace() for char in model_id):
@@ -32,7 +33,7 @@ def build_qwen35_vllm_command(
     if not 1 <= port <= 65535:
         raise ValueError("port must be between 1 and 65535.")
 
-    return [
+    command = [
         "vllm",
         "serve",
         model_id,
@@ -64,3 +65,6 @@ def build_qwen35_vllm_command(
             }
         ),
     ]
+    if enable_sleep_mode:
+        command.append("--enable-sleep-mode")
+    return command
