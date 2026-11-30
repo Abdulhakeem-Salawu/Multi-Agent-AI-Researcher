@@ -110,6 +110,7 @@ base_image = (
         "HF_HOME": "/root/.cache/huggingface",
         "VLLM_NO_USAGE_STATS": "1",
     })
+    .add_local_file("deployment/vllm-constraints.txt", "/root/vllm-constraints.txt")
     .pip_install(
         "modal>=1.6.4,<2.0.0",
         "langgraph>=1.2.24,<2.0.0",
@@ -122,7 +123,6 @@ base_image = (
         "sentence-transformers>=3.0,<6.0",
         constraints="/root/vllm-constraints.txt",
     )
-    .add_local_file("deployment/vllm-constraints.txt", "/root/vllm-constraints.txt")
     .add_local_python_source(
         "research_agent",
         "research_core",
