@@ -117,7 +117,7 @@ def has_constraint_signals(question: str) -> bool:
 
 def _constraint_id(category: str, source_text: str) -> str:
     digest = hashlib.sha256(
-        f"{category}:{normalise_constraint_text(source_text)}".encode("utf-8")
+        f"{category}:{normalise_constraint_text(source_text)}".encode()
     ).hexdigest()[:12]
     return f"UC-{digest}"
 
