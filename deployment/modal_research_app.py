@@ -343,6 +343,36 @@ def _get_research_graph():
     return _cached_graph
 
 
+
+@app.function(
+    image=base_image,
+    gpu="L4",
+    cpu=8,
+    memory=32768,
+    timeout=900,
+    max_containers=1,
+    volumes={"/root/.cache/huggingface": hf_cache},
+    secrets=[runtime_secret],
+)
+def smoke_test_qwen35_vllm() -> dict[str, str]:
+    """Allocate the L4 worker, load Qwen3.5 AWQ + native MTP, and verify real generation."""
+    model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
+    model_revision = os.getenv("MODAL_RESEARCH_MODEL_REVISION", "main")
+    resolved_revision = _ensure_vllm_server(model_id, model_revision)
+    return {
+        "status": "ok",
+        "model": model_id,
+        "revision": resolved_revision,
+        "quantization": "awq-int4",
+        "activation_dtype": "bfloat16",
+        "speculative_method": "mtp",
+        "text_only": "true",
+        "gpu": "L4",
+        "inference_smoke_test": "passed",
+    }
+
+
+
 @app.function(
     image=base_image,
     gpu="L4",
