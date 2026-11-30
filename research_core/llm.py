@@ -23,11 +23,17 @@ class OpenAICompatibleChatModel:
         model: str,
         api_key: str | None = None,
         timeout: float = 45.0,
+        max_tokens: int | None = None,
+        extra_body: dict[str, object] | None = None,
     ) -> None:
+        if max_tokens is not None and max_tokens < 1:
+            raise ValueError("max_tokens must be positive when provided.")
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key
         self.timeout = timeout
+        self.max_tokens = max_tokens
+        self.extra_body = dict(extra_body or {})
 
     def complete(
         self,
@@ -38,17 +44,21 @@ class OpenAICompatibleChatModel:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        payload: dict[str, object] = {
+            "model": self.model,
+            "temperature": temperature,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        if self.max_tokens is not None:
+            payload["max_tokens"] = self.max_tokens
+        payload.update(self.extra_body)
         response = httpx.post(
             f"{self.base_url}/chat/completions",
             headers=headers,
-            json={
-                "model": self.model,
-                "temperature": temperature,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-            },
+            json=payload,
             timeout=self.timeout,
         )
         response.raise_for_status()

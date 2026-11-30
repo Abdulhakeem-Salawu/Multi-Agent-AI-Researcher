@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
+import subprocess
+import threading
+import time
 from datetime import datetime, timezone
+from pathlib import Path
 
+import httpx
 import modal
 from dotenv import load_dotenv
 
@@ -11,7 +17,8 @@ from research_agent.activity import graph_activity_events
 from research_agent.dependencies import build_default_dependencies
 from research_agent.graph import build_research_graph
 from research_agent.modal_service import create_modal_research_api
-from research_core.llm import TransformersQwen3ChatModel
+from research_core.llm import OpenAICompatibleChatModel
+from research_core.vllm_runtime import build_qwen35_vllm_command
 from research_core.retrieval import (
     SentenceTransformerCrossEncoder,
     SentenceTransformerSemanticScorer,
@@ -24,9 +31,16 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 APP_NAME = "multi-agent-ai-researcher"
-DEFAULT_MODEL_ID = "Qwen/Qwen3-1.7B"
+DEFAULT_MODEL_ID = "axteam/Qwen3.5-4B-AWQ-4bit"
 HF_CACHE_VOLUME_NAME = "multi-agent-ai-research-qwen-cache"
 PROGRESS_STORE_NAME = "multi-agent-ai-research-progress"
+VLLM_SERVER_URL = "http://127.0.0.1:8000"
+VLLM_LOG_PATH = Path("/tmp/qwen35-vllm-server.log")
+
+_vllm_process: subprocess.Popen | None = None
+_vllm_log_handle = None
+_vllm_lock = threading.Lock()
+_resolved_model_revision: str | None = None
 
 _STAGE_LABELS = {
     "intake": "Validating the research question",
@@ -51,6 +65,13 @@ def _secret_values() -> dict[str, str | None]:
         "HF_TOKEN",
         "MODAL_RESEARCH_MODEL_ID",
         "MODAL_RESEARCH_MODEL_REVISION",
+        "MODAL_RESEARCH_MAX_MODEL_LEN",
+        "MODAL_RESEARCH_MAX_NUM_SEQS",
+        "MODAL_RESEARCH_MAX_NEW_TOKENS",
+        "MODAL_RESEARCH_SPECULATIVE_TOKENS",
+        "MODAL_RESEARCH_GPU_MEMORY_UTILIZATION",
+        "MODAL_RESEARCH_LLM_TIMEOUT_SECONDS",
+        "MODAL_RESEARCH_VLLM_STARTUP_TIMEOUT_SECONDS",
         "LANGFUSE_BASE_URL",
         "LANGFUSE_PUBLIC_KEY",
         "LANGFUSE_SECRET_KEY",
@@ -81,23 +102,21 @@ runtime_secret = modal.Secret.from_dict(_secret_values())
 hf_cache = modal.Volume.from_name(HF_CACHE_VOLUME_NAME, create_if_missing=True)
 
 base_image = (
-    modal.Image.debian_slim(python_version="3.11")
+    modal.Image.from_registry("vllm/vllm-openai:v0.32.0")
+    .entrypoint([])
+    .env({
+        "HF_HOME": "/root/.cache/huggingface",
+        "VLLM_NO_USAGE_STATS": "1",
+    })
     .pip_install(
         "modal>=1.6.4,<2.0.0",
         "langgraph>=1.2.24,<2.0.0",
-        "fastapi>=0.115,<1.0",
-        "httpx>=0.27",
-        "pydantic>=2.8",
         "python-dotenv>=1.0",
         "prometheus-client>=0.21",
         "opentelemetry-api>=1.27",
         "opentelemetry-sdk>=1.27",
         "opentelemetry-exporter-otlp-proto-http>=1.27",
         "langfuse>=5.0,<6",
-        "torch>=2.6",
-        "transformers>=4.51,<6.0",
-        "accelerate>=1.0",
-        "safetensors>=0.4",
         "sentence-transformers>=3.0,<6.0",
     )
     .add_local_python_source(
@@ -136,18 +155,149 @@ def _record_progress(
     return current
 
 
+def _vllm_is_healthy() -> bool:
+    try:
+        response = httpx.get(f"{VLLM_SERVER_URL}/health", timeout=2.0)
+        return response.status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def _vllm_log_tail(max_lines: int = 60) -> str:
+    try:
+        return "\n".join(VLLM_LOG_PATH.read_text(encoding="utf-8").splitlines()[-max_lines:])
+    except OSError:
+        return "vLLM did not create a startup log."
+
+
+def _stop_vllm_process() -> None:
+    global _vllm_process
+    if _vllm_process is None or _vllm_process.poll() is not None:
+        return
+    _vllm_process.terminate()
+    try:
+        _vllm_process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        _vllm_process.kill()
+        _vllm_process.wait(timeout=10)
+
+
+def _ensure_vllm_server(model_id: str, requested_revision: str) -> str:
+    """Start one local vLLM server per Modal GPU container and smoke-test it."""
+    global _vllm_process, _vllm_log_handle, _resolved_model_revision
+
+    with _vllm_lock:
+        if _vllm_is_healthy():
+            return _resolved_model_revision or requested_revision
+
+        _stop_vllm_process()
+        from huggingface_hub import HfApi
+
+        hf_token = os.getenv("HF_TOKEN")
+        model_info = HfApi(token=hf_token).model_info(
+            repo_id=model_id,
+            revision=requested_revision,
+        )
+        resolved_revision = getattr(model_info, "sha", None)
+        if not isinstance(resolved_revision, str) or not resolved_revision:
+            raise RuntimeError(f"Could not resolve an immutable Hugging Face revision for {model_id}.")
+
+        command = build_qwen35_vllm_command(
+            model_id=model_id,
+            revision=resolved_revision,
+            max_model_len=int(os.getenv("MODAL_RESEARCH_MAX_MODEL_LEN", "32768")),
+            max_num_seqs=int(os.getenv("MODAL_RESEARCH_MAX_NUM_SEQS", "8")),
+            speculative_tokens=int(os.getenv("MODAL_RESEARCH_SPECULATIVE_TOKENS", "2")),
+            gpu_memory_utilization=float(os.getenv("MODAL_RESEARCH_GPU_MEMORY_UTILIZATION", "0.88")),
+        )
+        process_env = os.environ.copy()
+        process_env["HF_HOME"] = "/root/.cache/huggingface"
+        process_env["VLLM_NO_USAGE_STATS"] = "1"
+
+        _vllm_log_handle = VLLM_LOG_PATH.open("w", encoding="utf-8")
+        logger.info(
+            "Starting Qwen3.5 vLLM server: model=%s revision=%s command=%s",
+            model_id,
+            resolved_revision,
+            command,
+        )
+        _vllm_process = subprocess.Popen(
+            command,
+            env=process_env,
+            stdin=subprocess.DEVNULL,
+            stdout=_vllm_log_handle,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+        startup_timeout = max(
+            60,
+            int(os.getenv("MODAL_RESEARCH_VLLM_STARTUP_TIMEOUT_SECONDS", "600")),
+        )
+        deadline = time.monotonic() + startup_timeout
+        while time.monotonic() < deadline:
+            if _vllm_is_healthy():
+                break
+            if _vllm_process.poll() is not None:
+                break
+            time.sleep(2)
+
+        if not _vllm_is_healthy():
+            process_code = _vllm_process.poll()
+            logs = _vllm_log_tail()
+            _stop_vllm_process()
+            raise RuntimeError(
+                "Qwen3.5 vLLM did not become healthy "
+                f"(exit_code={process_code}). Last server log lines:\n{logs}"
+            )
+
+        # A real completion verifies the chat template, model ID and MTP-enabled
+        # engine startup before the research graph starts accepting model calls.
+        smoke = httpx.post(
+            f"{VLLM_SERVER_URL}/v1/chat/completions",
+            json={
+                "model": model_id,
+                "messages": [{"role": "user", "content": "Reply with exactly READY."}],
+                "temperature": 0.0,
+                "max_tokens": 12,
+                "chat_template_kwargs": {"enable_thinking": False},
+            },
+            timeout=90.0,
+        )
+        try:
+            smoke.raise_for_status()
+            choices = smoke.json().get("choices") or []
+            answer = choices[0].get("message", {}).get("content") if choices else None
+            if not isinstance(answer, str) or not answer.strip():
+                raise RuntimeError("The vLLM smoke test returned an empty completion.")
+        except Exception as exc:
+            logs = _vllm_log_tail()
+            _stop_vllm_process()
+            raise RuntimeError(
+                f"Qwen3.5 vLLM smoke test failed ({type(exc).__name__}). Last server log lines:\n{logs}"
+            ) from exc
+
+        _resolved_model_revision = resolved_revision
+        hf_cache.commit()
+        logger.info(
+            "Qwen3.5 AWQ INT4 + BF16 MTP server is healthy (revision=%s).",
+            resolved_revision,
+        )
+        return resolved_revision
+
+
 def _get_research_graph():
-    global _cached_graph
+    global _cached_graph, _resolved_model_revision
     if _cached_graph is None:
         model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
         model_revision = os.getenv("MODAL_RESEARCH_MODEL_REVISION", "main")
-        chat_model = TransformersQwen3ChatModel(
-            model_id=model_id,
-            revision=model_revision,
-            hf_token=os.getenv("HF_TOKEN"),
-            max_new_tokens=4096,
-            max_input_tokens=24576,
-            enable_thinking=False,
+        _resolved_model_revision = _ensure_vllm_server(model_id, model_revision)
+        chat_model = OpenAICompatibleChatModel(
+            base_url=f"{VLLM_SERVER_URL}/v1",
+            model=model_id,
+            timeout=float(os.getenv("MODAL_RESEARCH_LLM_TIMEOUT_SECONDS", "180")),
+            max_tokens=int(os.getenv("MODAL_RESEARCH_MAX_NEW_TOKENS", "4096")),
+            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
         )
         dependencies = build_default_dependencies(
             llm=chat_model,
@@ -160,13 +310,15 @@ def _get_research_graph():
         # they do not replace the main Qwen reasoning model.
         if dependencies.reranker_enabled:
             try:
+                # vLLM owns the L4 GPU and its KV cache. Keep the smaller
+                # retrieval encoders on CPU to avoid competing for GPU memory.
                 semantic_scorer = SentenceTransformerSemanticScorer(
                     dependencies.semantic_model_name,
-                    device="cuda",
+                    device="cpu",
                 )
                 reranker = SentenceTransformerCrossEncoder(
                     dependencies.reranker_model_name,
-                    device="cuda",
+                    device="cpu",
                     batch_size=16,
                 )
             except Exception:
@@ -220,6 +372,11 @@ def run_research_task(question: str, request_id: str) -> dict:
                 "research.entrypoint": "modal_worker",
                 "research.run_id": request_id,
                 "research.model_id": os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID),
+                "research.model_revision": _resolved_model_revision or "unresolved",
+                "research.serving_engine": "vllm",
+                "research.quantization": "awq-int4",
+                "research.speculative_decoding": "qwen3_next_mtp",
+                "research.text_only": True,
             },
         ) as span:
             for update in graph.stream(
