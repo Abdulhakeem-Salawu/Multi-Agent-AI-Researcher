@@ -67,6 +67,43 @@ def graph_activity_events(node_name: str, update: Any) -> list[dict[str, Any]]:
                     )
                 )
 
+    elif node_name == "constraint_extractor":
+        constraints = update.get("constraints") or []
+        if constraints:
+            hard_count = sum(1 for item in constraints if item.get("strength") == "hard")
+            events.append(
+                _event(
+                    "constraints_extracted",
+                    "User constraints captured",
+                    f"Captured {len(constraints)} explicit constraints ({hard_count} hard requirements).",
+                    constraints=[
+                        {
+                            "category": item.get("category"),
+                            "strength": item.get("strength"),
+                            "instruction": _excerpt(item.get("instruction"), 240),
+                        }
+                        for item in constraints[:12]
+                    ],
+                )
+            )
+
+    elif node_name == "constraint_enforcer":
+        audit = update.get("constraint_audit") or {}
+        events.append(
+            _event(
+                "constraints_checked",
+                "User constraints checked",
+                _excerpt(
+                    f"Constraint audit: {audit.get('status', 'not run')}. "
+                    f"Hard requirements satisfied: {audit.get('all_hard_constraints_satisfied')}.",
+                    360,
+                ),
+                audit_status=audit.get("status"),
+                all_hard_constraints_satisfied=audit.get("all_hard_constraints_satisfied"),
+                repair_attempts=audit.get("repair_attempts", 0),
+            )
+        )
+
     elif node_name == "researcher":
         results = update.get("search_results") or []
         grouped: dict[str, list[dict[str, Any]]] = {}

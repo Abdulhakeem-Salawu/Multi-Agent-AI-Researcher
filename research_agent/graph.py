@@ -19,6 +19,8 @@ from research_core.schemas import (
     EvidenceSpan,
     ReportReview,
     ResearchBrief,
+    ResearchConstraint,
+    ResearchConstraintAudit,
     ResearchFacet,
     ResearchFacetCoverage,
     ResearchReport,
@@ -30,6 +32,17 @@ from research_observability.metrics import record_verification
 from research_observability.prompts import prompt_context, resolve_text_prompt
 from research_observability.tracing import instrument_node
 
+from .constraints import (
+    apply_deterministic_constraint_overrides,
+    coerce_constraint_audit,
+    coerce_constraint_payload,
+    constraint_context,
+    extract_deterministic_constraints,
+    has_constraint_signals,
+    is_excluded_by_constraints,
+    merge_constraints,
+    needs_hard_constraint_repair,
+)
 from .dependencies import ResearchDependencies
 from .state import ResearchState
 
@@ -348,9 +361,19 @@ def build_research_graph(
         fallback_system_prompt: str,
         user_prompt: str,
         temperature: float,
+        constraints: list[dict[str, Any]] | None = None,
     ) -> str:
         if llm is None:
             raise RuntimeError("No LLM is configured for this operation.")
+        if constraints:
+            user_prompt = (
+                "ACTIVE USER CONSTRAINT CONTRACT. Apply every hard requirement. "
+                "Respect preferences where possible. If a requirement cannot be met, "
+                "state that explicitly instead of silently ignoring it.\n"
+                + constraint_context(constraints)
+                + "\n\n"
+                + user_prompt
+            )
         resolved_prompt = resolve_text_prompt(prompt_name, fallback_system_prompt)
         with prompt_context(resolved_prompt):
             return llm.complete(
@@ -382,11 +405,77 @@ def build_research_graph(
             "planning_errors": [],
             "verification_results": {},
             "verification_errors": [],
+            "constraints": [],
+            "constraint_errors": [],
+            "constraint_filter_events": [],
+            "constraint_audit": {},
             "limitations": [],
+        }
+
+    def extract_user_constraints(state: ResearchState) -> dict[str, Any]:
+        """Extract explicit user instructions before the planner can reinterpret them."""
+        question = state["question"]
+        deterministic = extract_deterministic_constraints(question)
+        model_extracted = []
+        errors: list[str] = []
+
+        if llm is not None and has_constraint_signals(question):
+            try:
+                raw = complete(
+                    "constraint-extractor",
+                    (
+                        "You are a precise user-request constraint extractor. Identify only explicit "
+                        "requirements and preferences that the user actually stated. Capture output "
+                        "format, length/count limits, source restrictions, exclusions, timeframe, scope, "
+                        "audience, language and required content. Distinguish hard requirements "
+                        "(must/only/do not/exact numeric or format instructions) from preferences "
+                        "(prefer/ideally/where possible). Do not convert the research topic itself into "
+                        "a constraint. Do not infer unstated requirements. Return only a JSON array. "
+                        "Each item must contain category, strength, instruction, source_text and optional "
+                        "target. source_text MUST be an exact contiguous quotation from the user's "
+                        "original question; do not return any item without such a quotation."
+                    ),
+                    json.dumps(
+                        {
+                            "original_user_question": question,
+                            "deterministic_candidates": [
+                                item.model_dump(mode="json") for item in deterministic
+                            ],
+                            "allowed_categories": [
+                                "required_content", "exclusion", "format", "length", "source",
+                                "timeframe", "scope", "audience", "language", "style", "other",
+                            ],
+                            "allowed_strengths": ["hard", "preference"],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    temperature=0.0,
+                )
+                cleaned = _clean_json_text(raw)
+                payload = (
+                    _parse_json_object(cleaned)
+                    if cleaned.lstrip().startswith("{")
+                    else _parse_json_array(cleaned)
+                )
+                model_extracted = coerce_constraint_payload(payload, question)
+            except Exception as exc:  # noqa: BLE001 - deterministic candidates remain available.
+                errors.append(
+                    f"Constraint extraction model failed ({type(exc).__name__}); "
+                    "grounded deterministic extraction was retained."
+                )
+
+        constraints = merge_constraints(deterministic, model_extracted)
+        limitations = list(state.get("limitations", []))
+        limitations.extend(errors)
+        return {
+            "constraints": [item.model_dump(mode="json") for item in constraints],
+            "constraint_errors": errors,
+            "limitations": _unique_strings(limitations),
         }
 
     def plan_research(state: ResearchState) -> dict[str, Any]:
         question = state["question"]
+        constraints = list(state.get("constraints", []))
         planning_errors: list[str] = []
         brief: ResearchBrief | None = None
 
@@ -410,6 +499,7 @@ def build_research_graph(
                     json.dumps(
                         {
                             "user_question": question,
+                            "explicit_user_constraints": constraints,
                             "maximum_search_queries": dependencies.max_queries,
                             "maximum_facets": min(6, max(4, dependencies.max_queries)),
                             "planning_rules": [
@@ -423,6 +513,7 @@ def build_research_graph(
                         ensure_ascii=False,
                     ),
                     temperature=0.0,
+                    constraints=constraints,
                 )
                 cleaned = _clean_json_text(raw)
                 if cleaned.lstrip().startswith("{"):
@@ -439,6 +530,33 @@ def build_research_graph(
 
         if brief is None:
             brief = _fallback_research_brief(question, dependencies.max_queries)
+
+        # The extractor is authoritative for user-stated requirements. Preserve the
+        # planner's useful dimensions, but never let it drop an extracted instruction.
+        brief = brief.model_copy(
+            update={
+                "constraints": _unique_strings(
+                    [
+                        *brief.constraints,
+                        *[
+                            item["instruction"]
+                            for item in constraints
+                            if item.get("category") != "exclusion"
+                        ],
+                    ]
+                )[:12],
+                "exclusions": _unique_strings(
+                    [
+                        *brief.exclusions,
+                        *[
+                            item["instruction"]
+                            for item in constraints
+                            if item.get("category") == "exclusion"
+                        ],
+                    ]
+                )[:12],
+            }
+        )
 
         grouped_tasks: dict[str, dict[str, Any]] = {}
         for facet in brief.facets:
@@ -466,6 +584,7 @@ def build_research_graph(
                 "query": item["query"],
                 "query_index": index,
                 "facet_ids": item["facet_ids"],
+                "constraints": constraints,
             }
             for index, item in enumerate(planned)
         ]
@@ -479,12 +598,19 @@ def build_research_graph(
         }
 
     def dispatch_research(state: ResearchState) -> list[Send]:
-        return [Send("researcher", {"task": task}) for task in state.get("tasks", [])]
+        return [
+            Send(
+                "researcher",
+                {"task": task, "constraints": state.get("constraints", [])},
+            )
+            for task in state.get("tasks", [])
+        ]
 
     def researcher(task_state: dict[str, Any]) -> dict[str, Any]:
         task = task_state["task"]
         query = task["query"]
         query_index = int(task["query_index"])
+        constraints = task_state.get("constraints") or task.get("constraints") or []
         try:
             hits = search_provider.search(
                 query,
@@ -492,8 +618,12 @@ def build_research_graph(
             )
             retrieved_at = datetime.now(timezone.utc)
             results = []
+            filtered_count = 0
             for result_index, hit in enumerate(hits):
                 parsed = hit if isinstance(hit, SearchHit) else SearchHit.model_validate(hit)
+                if is_excluded_by_constraints(parsed.model_dump(mode="json"), constraints):
+                    filtered_count += 1
+                    continue
                 results.append(
                     RetrievedHit(
                         **parsed.model_dump(),
@@ -504,7 +634,17 @@ def build_research_graph(
                         retrieved_at=retrieved_at,
                     ).model_dump(mode="json")
                 )
-            return {"search_results": results}
+            filter_events = (
+                [
+                    f"{task['task_id']}: excluded {filtered_count} result(s) by explicit user constraints."
+                ]
+                if filtered_count
+                else []
+            )
+            return {
+                "search_results": results,
+                "constraint_filter_events": filter_events,
+            }
         except Exception as exc:  # noqa: BLE001 - provider failures are recorded per task.
             return {
                 "search_errors": [
@@ -513,7 +653,8 @@ def build_research_graph(
             }
 
     def rank_evidence(state: ResearchState) -> dict[str, Any]:
-        raw_hits = [
+        constraints = list(state.get("constraints", []))
+        all_hits = [
             RetrievedHit.model_validate(item)
             for item in sorted(
                 state.get("search_results", []),
@@ -524,6 +665,11 @@ def build_research_graph(
                 ),
             )
         ]
+        raw_hits = [
+            hit for hit in all_hits
+            if not is_excluded_by_constraints(hit.model_dump(mode="json"), constraints)
+        ]
+        filtered_count = len(all_hits) - len(raw_hits)
         brief_payload = state.get("research_brief") or {}
         brief = ResearchBrief.model_validate(brief_payload) if brief_payload else None
         facet_queries = {
@@ -595,6 +741,11 @@ def build_research_graph(
 
         limitations = list(state.get("limitations", []))
         limitations.extend(state.get("planning_errors", []))
+        limitations.extend(state.get("constraint_filter_events", []))
+        if filtered_count:
+            limitations.append(
+                f"{filtered_count} retrieved result(s) were excluded by explicit user constraints."
+            )
         limitations.extend(retrieval_limitations)
         if state.get("search_errors"):
             limitations.append(
@@ -683,6 +834,7 @@ def build_research_graph(
                     "and identify missing dimensions rather than pretending they were answered. "
                     "Cite factual statements with the exact source IDs.",
                     temperature=0.1,
+                    constraints=state.get("constraints", []),
                 ).strip()
                 if not answer:
                     raise RuntimeError("The configured model returned an empty answer.")
@@ -750,6 +902,7 @@ def build_research_graph(
                     "keys 'claim' and 'source_ids'. Preserve only citation IDs that appear in the report.",
                     f"Report:\n{answer}",
                     temperature=0.0,
+                    constraints=state.get("constraints", []),
                 )
                 items = _parse_json_array(raw)
                 for item in items:
@@ -857,6 +1010,7 @@ def build_research_graph(
                 {
                     "candidate": candidate,
                     "sources": sources,
+                    "constraints": state.get("constraints", []),
                 },
             )
             for candidate in candidates
@@ -865,6 +1019,7 @@ def build_research_graph(
     def claim_verifier(task_state: dict[str, Any]) -> dict[str, Any]:
         candidate = CandidateClaim.model_validate(task_state["candidate"])
         sources = task_state.get("sources", [])
+        constraints = task_state.get("constraints", [])
         sources_by_id = {
             item["source_id"]: item
             for item in sources
@@ -901,6 +1056,7 @@ def build_research_graph(
             "claim_id": candidate.claim_id,
             "claim": candidate.claim,
             "cited_source_ids": candidate.cited_source_ids,
+            "user_constraints": constraints,
             "available_evidence": evidence_blocks,
         }
 
@@ -919,6 +1075,7 @@ def build_research_graph(
                 "insufficient_evidence or uncertain, and request further research where it could resolve the gap.",
                 json.dumps(user_payload, ensure_ascii=False),
                 temperature=0.0,
+                constraints=constraints,
             )
             payload = _parse_json_object(raw)
             payload["claim_id"] = candidate.claim_id
@@ -1050,6 +1207,7 @@ def build_research_graph(
         return "gap_planner" if unresolved or missing_facets else "report_reviewer"
 
     def plan_gap_research(state: ResearchState) -> dict[str, Any]:
+        constraints = list(state.get("constraints", []))
         candidates_by_id = {
             item["claim_id"]: item
             for item in state.get("claim_candidates", [])
@@ -1097,10 +1255,12 @@ def build_research_graph(
                         ],
                         "maximum_queries": dependencies.max_queries,
                         "existing_queries": state.get("query_plan", []),
+                        "user_constraints": constraints,
                     },
                     ensure_ascii=False,
                 ),
                 temperature=0.0,
+                constraints=constraints,
             )
             for item in _parse_json_array(raw):
                 if not isinstance(item, dict):
@@ -1182,6 +1342,7 @@ def build_research_graph(
                 "query_index": start_index + index,
                 "claim_ids": item.get("claim_ids", []),
                 "facet_ids": item.get("facet_ids", []),
+                "constraints": constraints,
             }
             for index, item in enumerate(unique_plans)
         ]
@@ -1197,10 +1358,17 @@ def build_research_graph(
         tasks = state.get("tasks", [])
         if not tasks:
             return "report_reviewer"
-        return [Send("researcher", {"task": task}) for task in tasks]
+        return [
+            Send(
+                "researcher",
+                {"task": task, "constraints": state.get("constraints", [])},
+            )
+            for task in tasks
+        ]
 
     def review_report(state: ResearchState) -> dict[str, Any]:
         limitations = list(state.get("limitations", []))
+        constraints = list(state.get("constraints", []))
         if not dependencies.llm:
             review = ReportReview(
                 status="not_run",
@@ -1234,6 +1402,8 @@ def build_research_graph(
                     {
                         "question": state["question"],
                         "research_brief": state.get("research_brief") or {},
+                        "user_constraints": constraints,
+                        "constraint_audit": state.get("constraint_audit") or {},
                         "facet_coverage": state.get("facet_coverage") or [],
                         "report": state.get("draft_answer", ""),
                         "sources": [
@@ -1251,6 +1421,7 @@ def build_research_graph(
                     ensure_ascii=False,
                 ),
                 temperature=0.0,
+                constraints=constraints,
             )
             payload = _parse_json_object(raw)
             payload["status"] = "reviewed"
@@ -1264,15 +1435,22 @@ def build_research_graph(
                 item for item in state.get("facet_coverage", [])
                 if item.get("status") != "covered"
             ]
-            if (unresolved_claims or missing_facets) and review.ready_for_publication:
+            constraint_audit = state.get("constraint_audit") or {}
+            hard_constraints_failed = (
+                constraint_audit.get("all_hard_constraints_satisfied") is False
+            )
+            if (unresolved_claims or missing_facets or hard_constraints_failed) and review.ready_for_publication:
                 review.ready_for_publication = False
+                reasons = []
+                if unresolved_claims:
+                    reasons.append("one or more claims remain unverified")
+                if missing_facets:
+                    reasons.append("one or more required research dimensions remain uncovered")
+                if hard_constraints_failed:
+                    reasons.append("one or more hard user constraints remain unsatisfied")
                 review.issues = _unique_strings(
                     review.issues
-                    + [
-                        "Publication readiness was overridden because one or more claims remain unverified."
-                        if unresolved_claims
-                        else "Publication readiness was overridden because one or more required research dimensions remain uncovered."
-                    ]
+                    + ["Publication readiness was overridden because " + "; ".join(reasons) + "."]
                 )
             return {"report_review": review.model_dump(mode="json")}
         except Exception as exc:  # noqa: BLE001 - review failures are visible and cannot imply approval.
@@ -1289,6 +1467,146 @@ def build_research_graph(
                 "report_review": review.model_dump(mode="json"),
                 "limitations": _unique_strings(limitations),
             }
+
+    def enforce_user_constraints(state: ResearchState) -> dict[str, Any]:
+        """Audit and, once, repair the draft before claim verification sees it."""
+        constraints = list(state.get("constraints", []))
+        if not constraints:
+            audit = ResearchConstraintAudit(status="not_run")
+            return {"constraint_audit": audit.model_dump(mode="json")}
+
+        answer = str(state.get("draft_answer", ""))
+        repair_attempts = 0
+        limitations = list(state.get("limitations", []))
+        audit_payload = {
+            "original_question": state.get("question", ""),
+            "constraints": constraints,
+            "draft_answer": answer,
+            "available_sources": [
+                {
+                    "source_id": item.get("source_id"),
+                    "title": item.get("title"),
+                    "url": item.get("url"),
+                    "evidence_excerpt": str(item.get("evidence_text") or "")[:1200],
+                }
+                for item in state.get("ranked_results", [])[:12]
+            ],
+            "required_output": (
+                "Return one JSON object with an 'items' array. Each item must include "
+                "constraint_id, status (satisfied, violated, partially_satisfied, not_assessable), "
+                "explanation and evidence_excerpt. Return exactly one item for every supplied "
+                "constraint ID; do not invent IDs."
+            ),
+        }
+
+        if llm is None:
+            audit = coerce_constraint_audit({}, constraints)
+            limitations.append(
+                "Explicit user constraints were extracted, but no LLM was available to independently "
+                "audit semantic or presentation compliance."
+            )
+            return {
+                "constraint_audit": audit.model_dump(mode="json"),
+                "limitations": _unique_strings(limitations),
+            }
+
+        def audit_draft(
+            current_answer: str,
+            attempts: int,
+        ) -> ResearchConstraintAudit:
+            payload = dict(audit_payload)
+            payload["draft_answer"] = current_answer
+            raw = complete(
+                "constraint-auditor",
+                (
+                    "You are an independent user-constraint compliance auditor. Check the final draft "
+                    "against every supplied constraint and the original question. Treat hard requirements "
+                    "as mandatory; evaluate preferences separately. Do not award compliance for vague "
+                    "mentions: verify that the answer actually follows the instruction. For format and "
+                    "length requirements, inspect the actual structure/count. For exclusions, check that "
+                    "excluded material is not presented as content. Use only the draft and source metadata "
+                    "provided. Return only the specified JSON object with one result per constraint."
+                ),
+                json.dumps(payload, ensure_ascii=False),
+                temperature=0.0,
+                constraints=constraints,
+            )
+            parsed_audit = coerce_constraint_audit(
+                _parse_json_object(raw),
+                constraints,
+                repair_attempts=attempts,
+            )
+            return apply_deterministic_constraint_overrides(
+                parsed_audit,
+                current_answer,
+                constraints,
+            )
+
+        try:
+            audit = audit_draft(answer, repair_attempts)
+            if needs_hard_constraint_repair(audit):
+                repair_payload = {
+                    **audit_payload,
+                    "draft_answer": answer,
+                    "failed_constraints": [
+                        item.model_dump(mode="json")
+                        for item in audit.items
+                        if item.status != "satisfied"
+                    ],
+                    "repair_rules": [
+                        "Repair the answer so every hard user constraint is satisfied.",
+                        "Preserve factual meaning and use only the supplied evidence.",
+                        "Preserve exact citation IDs on factual statements; do not invent citations.",
+                        "Do not add unsupported claims or external facts.",
+                        "Keep all requested sections and required content.",
+                        "Return only the complete repaired answer, without commentary.",
+                    ],
+                }
+                repaired = complete(
+                    "constraint-repairer",
+                    (
+                        "You are a careful research-report repair agent. The draft failed one or more "
+                        "explicit user constraints. Make the smallest necessary edits to satisfy the "
+                        "constraints while preserving evidence accuracy and source citations. If a hard "
+                        "constraint cannot be met from the available evidence, explicitly state the "
+                        "limitation in the answer. Return only the repaired report."
+                    ),
+                    json.dumps(repair_payload, ensure_ascii=False),
+                    temperature=0.0,
+                    constraints=constraints,
+                ).strip()
+                if repaired:
+                    answer = repaired
+                    repair_attempts = 1
+                    audit = audit_draft(answer, repair_attempts)
+                else:
+                    limitations.append(
+                        "Constraint repair returned an empty draft; the original draft was retained."
+                    )
+        except Exception as exc:  # noqa: BLE001 - audit failures must never imply compliance.
+            limitations.append(
+                f"Constraint audit or repair failed ({type(exc).__name__}); "
+                "hard-constraint compliance is unverified."
+            )
+            audit = coerce_constraint_audit(
+                {},
+                constraints,
+                repair_attempts=repair_attempts,
+            )
+
+        if audit.all_hard_constraints_satisfied is False:
+            limitations.append(
+                "One or more hard user constraints remain unsatisfied after the available repair attempt."
+            )
+        elif audit.status in {"partially_satisfied", "not_assessable"}:
+            limitations.append(
+                "One or more user preferences or constraints could not be fully assessed."
+            )
+        return {
+            "draft_answer": answer,
+            "constraint_audit": audit.model_dump(mode="json"),
+            "limitations": _unique_strings(limitations),
+        }
 
     def finalize_report(state: ResearchState) -> dict[str, Any]:
         verification_map = state.get("verification_results", {})
@@ -1310,6 +1628,13 @@ def build_research_graph(
             limitations=state.get("limitations", []),
             query_plan=state.get("query_plan", []),
             research_brief=state.get("research_brief") or None,
+            constraints=[
+                ResearchConstraint.model_validate(item)
+                for item in state.get("constraints", [])
+            ],
+            constraint_audit=ResearchConstraintAudit.model_validate(
+                state.get("constraint_audit") or {}
+            ),
             facet_coverage=[
                 ResearchFacetCoverage.model_validate(item)
                 for item in state.get("facet_coverage", [])
@@ -1326,6 +1651,14 @@ def build_research_graph(
     builder.add_node("researcher", instrument_node("researcher", researcher))
     builder.add_node("rank_evidence", instrument_node("rank_evidence", rank_evidence))
     builder.add_node("writer", instrument_node("writer", write_report))
+    builder.add_node(
+        "constraint_extractor",
+        instrument_node("constraint_extractor", extract_user_constraints),
+    )
+    builder.add_node(
+        "constraint_enforcer",
+        instrument_node("constraint_enforcer", enforce_user_constraints),
+    )
     builder.add_node("claim_audit", instrument_node("claim_audit", audit_report))
     builder.add_node("claim_extraction", instrument_node("claim_extraction", extract_claims))
     builder.add_node("claim_verifier", instrument_node("claim_verifier", claim_verifier))
@@ -1335,11 +1668,13 @@ def build_research_graph(
     builder.add_node("finalize", instrument_node("finalize", finalize_report))
 
     builder.add_edge(START, "intake")
-    builder.add_edge("intake", "planner")
+    builder.add_edge("intake", "constraint_extractor")
+    builder.add_edge("constraint_extractor", "planner")
     builder.add_conditional_edges("planner", dispatch_research, ["researcher"])
     builder.add_edge("researcher", "rank_evidence")
     builder.add_edge("rank_evidence", "writer")
-    builder.add_edge("writer", "claim_audit")
+    builder.add_edge("writer", "constraint_enforcer")
+    builder.add_edge("constraint_enforcer", "claim_audit")
     builder.add_edge("claim_audit", "claim_extraction")
     builder.add_conditional_edges(
         "claim_extraction",

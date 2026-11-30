@@ -14,6 +14,10 @@ def merge_verification_results(
 
 class ResearchState(TypedDict, total=False):
     question: str
+    constraints: list[dict[str, Any]]
+    constraint_errors: list[str]
+    constraint_audit: dict[str, Any]
+    constraint_filter_events: Annotated[list[str], operator.add]
     research_brief: dict[str, Any]
     facet_coverage: list[dict[str, Any]]
     max_queries: int

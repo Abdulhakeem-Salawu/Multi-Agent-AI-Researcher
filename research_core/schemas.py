@@ -50,6 +50,48 @@ class ResearchFacetCoverage(BaseModel):
     source_count: int = Field(default=0, ge=0)
 
 
+
+class ResearchConstraint(BaseModel):
+    constraint_id: str = Field(min_length=3, max_length=64)
+    category: Literal[
+        "required_content",
+        "exclusion",
+        "format",
+        "length",
+        "source",
+        "timeframe",
+        "scope",
+        "audience",
+        "language",
+        "style",
+        "other",
+    ] = "other"
+    strength: Literal["hard", "preference"] = "preference"
+    instruction: str = Field(min_length=3, max_length=600)
+    source_text: str = Field(min_length=3, max_length=400)
+    target: str | None = Field(default=None, max_length=200)
+
+
+class ResearchConstraintAuditItem(BaseModel):
+    constraint_id: str
+    status: Literal["satisfied", "violated", "partially_satisfied", "not_assessable"]
+    explanation: str = Field(default="", max_length=1000)
+    evidence_excerpt: str = Field(default="", max_length=600)
+
+
+class ResearchConstraintAudit(BaseModel):
+    status: Literal[
+        "not_run",
+        "passed",
+        "violations",
+        "partially_satisfied",
+        "not_assessable",
+    ] = "not_run"
+    all_hard_constraints_satisfied: bool | None = None
+    repair_attempts: int = Field(default=0, ge=0, le=2)
+    items: list[ResearchConstraintAuditItem] = Field(default_factory=list)
+
+
 class EvidenceSource(BaseModel):
     id: str
     title: str
@@ -130,6 +172,8 @@ class ResearchReport(BaseModel):
     limitations: list[str] = Field(default_factory=list)
     query_plan: list[str] = Field(default_factory=list)
     research_brief: ResearchBrief | None = None
+    constraints: list[ResearchConstraint] = Field(default_factory=list)
+    constraint_audit: ResearchConstraintAudit = Field(default_factory=ResearchConstraintAudit)
     facet_coverage: list[ResearchFacetCoverage] = Field(default_factory=list)
     research_rounds: int = Field(default=0, ge=0)
     run_id: int | None = None

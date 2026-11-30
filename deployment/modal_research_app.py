@@ -46,6 +46,8 @@ _resolved_model_revision: str | None = None
 
 _STAGE_LABELS = {
     "intake": "Validating the research question",
+    "constraint_extractor": "Extracting explicit user constraints",
+    "constraint_enforcer": "Checking and enforcing user constraints",
     "planner": "Planning research directions",
     "researcher": "Searching and collecting source evidence",
     "rank_evidence": "Ranking and selecting the strongest evidence",
