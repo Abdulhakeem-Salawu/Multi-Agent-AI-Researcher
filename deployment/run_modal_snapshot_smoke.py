@@ -24,51 +24,89 @@ def inspect_existing_call(modal, function_call_id: str) -> None:
         graph = call.get_call_graph()
         emit(
             "modal_call_graph",
+            function_call_id=function_call_id,
             nodes=[
                 {
-                    "input_id": node.input_id,
-                    "function_name": node.function_name,
-                    "module_name": node.module_name,
-                    "status": getattr(node.status, "name", str(node.status)),
+                    "input_id": getattr(node, "input_id", None),
+                    "function_name": getattr(node, "function_name", None),
+                    "module_name": getattr(node, "module_name", None),
+                    "status": str(getattr(node, "status", "unknown")),
                 }
                 for node in graph
             ],
         )
-    except modal.exception.Error as exc:
-        emit("modal_call_graph_unavailable", error_type=type(exc).__name__, message=str(exc))
+    except (modal.exception.Error, builtins.TimeoutError) as exc:
+        emit(
+            "modal_call_graph_unavailable",
+            function_call_id=function_call_id,
+            error_type=type(exc).__name__,
+            message=str(exc),
+        )
 
     try:
-        entries = list(call.logs.tail(entries=50))
+        entries = list(call.logs.tail(entries=100))
         emit(
             "modal_call_logs",
+            function_call_id=function_call_id,
             count=len(entries),
             entries=[
                 {
-                    "timestamp": entry.timestamp.isoformat(),
-                    "source": str(entry.source),
-                    "message": entry.message.rstrip(),
+                    "timestamp": str(getattr(entry, "timestamp", "")),
+                    "source": str(getattr(entry, "source", "")),
+                    "message": str(getattr(entry, "message", "")).rstrip(),
                 }
                 for entry in entries
             ],
         )
     except modal.exception.Error as exc:
-        emit("modal_call_logs_unavailable", error_type=type(exc).__name__, message=str(exc))
+        emit(
+            "modal_call_logs_unavailable",
+            function_call_id=function_call_id,
+            error_type=type(exc).__name__,
+            message=str(exc),
+        )
 
     try:
         result = call.get(timeout=0)
-        emit("modal_call_result_available", result=result)
+        emit("modal_call_result_available", function_call_id=function_call_id, result=result)
     except (builtins.TimeoutError, modal.exception.TimeoutError):
-        emit("modal_call_result_not_available")
+        emit("modal_call_result_not_available", function_call_id=function_call_id)
     except modal.exception.Error as exc:
-        emit("modal_call_result_error", error_type=type(exc).__name__, message=str(exc))
+        emit(
+            "modal_call_result_error",
+            function_call_id=function_call_id,
+            error_type=type(exc).__name__,
+            message=str(exc),
+        )
+
+
+def inspect_existing_calls(modal) -> bool:
+    call_ids = [
+        item.strip()
+        for item in os.getenv("MODAL_INSPECT_FUNCTION_CALL_IDS", "").split(",")
+        if item.strip()
+    ]
+    if not call_ids:
+        return False
+
+    for function_call_id in call_ids:
+        try:
+            inspect_existing_call(modal, function_call_id)
+        except modal.exception.Error as exc:
+            emit(
+                "modal_call_inspection_failed",
+                function_call_id=function_call_id,
+                error_type=type(exc).__name__,
+                message=str(exc),
+            )
+    return True
 
 
 def main() -> None:
     import modal
 
-    inspect_call_id = os.getenv("MODAL_INSPECT_FUNCTION_CALL_ID", "").strip()
-    if inspect_call_id:
-        inspect_existing_call(modal, inspect_call_id)
+    if inspect_existing_calls(modal):
+        emit("diagnostic_complete", gpu_probe_started=False)
         return
 
     emit("lookup_snapshot_class", app=APP_NAME, class_name=SNAPSHOT_CLASS_NAME)
@@ -96,7 +134,7 @@ def main() -> None:
             try:
                 call.cancel(terminate_containers=True)
                 emit("snapshot_probe_cancel_requested", function_call_id=call_id)
-            except modal.exception.Error as exc:  # Preserve the timeout while reporting Modal cancellation failures.
+            except modal.exception.Error as exc:
                 emit(
                     "snapshot_probe_cancel_error",
                     error_type=type(exc).__name__,
@@ -130,10 +168,7 @@ def main() -> None:
             "container_instance_id",
             "snapshot_wake_seconds",
         )
-        missing = [
-            field for field in required_fields
-            if result.get(field) in (None, "")
-        ]
+        missing = [field for field in required_fields if result.get(field) in (None, "")]
         if missing:
             raise RuntimeError(
                 "Snapshot smoke test omitted required evidence fields: " + ", ".join(missing)

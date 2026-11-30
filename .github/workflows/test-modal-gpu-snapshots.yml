@@ -6,6 +6,7 @@ on:
     branches: ["feature/langgraph-foundation"]
     paths:
       - "deployment/run_modal_snapshot_smoke.py"
+      - ".github/workflows/test-modal-gpu-snapshots.yml"
 
 permissions:
   contents: read
@@ -17,7 +18,7 @@ concurrency:
 jobs:
   snapshot-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -44,8 +45,8 @@ jobs:
                   value = "".join(os.environ[key].splitlines()).strip()
                   output.write(key + "=" + value + chr(10))
           PY
-      - name: Inspect the previous timed-out Modal invocation
+      - name: Inspect retained logs from timed-out Modal invocations
         env:
-          MODAL_INSPECT_FUNCTION_CALL_ID: fc-01M8P7ZYTKNH5B7EJTNC4EVRA8
-        timeout-minutes: 3
+          MODAL_INSPECT_FUNCTION_CALL_IDS: "fc-01M8P7ZYTKNH5B7EJTNC4EVRA8,fc-01M8PA4JH0BXP3Q400DD5EX6HJ"
+        timeout-minutes: 4
         run: python -u deployment/run_modal_snapshot_smoke.py
