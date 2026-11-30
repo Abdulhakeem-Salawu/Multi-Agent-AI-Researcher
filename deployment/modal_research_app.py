@@ -101,26 +101,25 @@ runtime_secret = modal.Secret.from_dict(_secret_values())
 hf_cache = modal.Volume.from_name(HF_CACHE_VOLUME_NAME, create_if_missing=True)
 
 base_image = (
-    modal.Image.from_registry("vllm/vllm-openai:v0.32.0")
+    modal.Image.from_registry(
+        "vllm/vllm-openai:v0.32.0",
+        add_python="3.11",
+    )
     .entrypoint([])
     .env({
         "HF_HOME": "/root/.cache/huggingface",
         "VLLM_NO_USAGE_STATS": "1",
     })
-    # The upstream vLLM image exposes its Python environment through uv and
-    # python3; Modal's pip_install helper assumes a `python` executable, which
-    # this image does not provide. Use the image's supported system installer.
-    .run_commands(
-        "uv pip install --system "
-        "'modal>=1.6.4,<2.0.0' "
-        "'langgraph>=1.2.24,<2.0.0' "
-        "'python-dotenv>=1.0' "
-        "'prometheus-client>=0.21' "
-        "'opentelemetry-api>=1.27' "
-        "'opentelemetry-sdk>=1.27' "
-        "'opentelemetry-exporter-otlp-proto-http>=1.27' "
-        "'langfuse>=5.0,<6' "
-        "'sentence-transformers>=3.0,<6.0'"
+    .pip_install(
+        "modal>=1.6.4,<2.0.0",
+        "langgraph>=1.2.24,<2.0.0",
+        "python-dotenv>=1.0",
+        "prometheus-client>=0.21",
+        "opentelemetry-api>=1.27",
+        "opentelemetry-sdk>=1.27",
+        "opentelemetry-exporter-otlp-proto-http>=1.27",
+        "langfuse>=5.0,<6",
+        "sentence-transformers>=3.0,<6.0",
     )
     .add_local_python_source(
         "research_agent",
