@@ -3,14 +3,13 @@ from __future__ import annotations
 import json
 import time
 
-import modal
-
-
 APP_NAME = "multi-agent-ai-researcher"
 SNAPSHOT_CLASS_NAME = "Qwen35SnapshotSmokeTest"
 
 
 def main() -> None:
+    import modal
+
     worker_class = modal.Cls.from_name(APP_NAME, SNAPSHOT_CLASS_NAME)
     worker = worker_class()
     results = []
