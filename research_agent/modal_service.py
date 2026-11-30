@@ -87,13 +87,15 @@ def create_modal_research_api(
                 "message": "Your research request has been accepted and is waiting for GPU capacity.",
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
+            api_created_at = datetime.now(timezone.utc).isoformat()
             if progress_store is not None:
                 progress_store[request_id] = {
                     "status": "queued",
                     "stage": "Queued for GPU capacity",
                     "events": [queued_event],
                     "last_event_id": 1,
-                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                    "updated_at": api_created_at,
+                    "api_job_created_at": api_created_at,
                 }
             function_call = research_worker.spawn(request.question, request_id)
             job_id = str(function_call.object_id)
