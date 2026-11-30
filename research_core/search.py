@@ -5,6 +5,7 @@ from typing import Protocol
 
 import httpx
 
+from .runtime_telemetry import mark_runtime_marker
 from .schemas import SearchHit
 
 
@@ -30,6 +31,9 @@ class TavilySearchProvider:
         self.max_attempts = max_attempts
 
     def search(self, query: str, max_results: int = 8) -> list[SearchHit]:
+        # The callback is idempotent per research run; parallel researcher tasks
+        # therefore record the exact first Tavily request only once.
+        mark_runtime_marker("first_tavily_call")
         payload = None
         for attempt in range(self.max_attempts):
             try:
