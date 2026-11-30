@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -105,45 +106,119 @@ app = modal.App(APP_NAME)
 runtime_secret = modal.Secret.from_dict(_secret_values())
 hf_cache = modal.Volume.from_name(HF_CACHE_VOLUME_NAME, create_if_missing=True)
 
-base_image = (
-    modal.Image.from_registry(
-        "vllm/vllm-openai:v0.32.0",
-        add_python="3.11",
+WORKER_IMAGE_NAME = os.getenv(
+    "MODAL_WORKER_IMAGE_NAME",
+    "multi-agent-ai-researcher-worker",
+).strip()
+API_IMAGE_NAME = os.getenv(
+    "MODAL_API_IMAGE_NAME",
+    "multi-agent-ai-researcher-api",
+).strip()
+USE_NAMED_IMAGES = os.getenv("MODAL_USE_NAMED_IMAGES", "false").strip().lower() in {
+    "1", "true", "yes", "on"
+}
+
+
+def _build_worker_image():
+    """Build the heavyweight inference runtime once; bake project code into its final layer."""
+    return (
+        modal.Image.from_registry(
+            "vllm/vllm-openai:v0.32.0",
+            add_python="3.11",
+        )
+        .entrypoint([])
+        .env({
+            "HF_HOME": "/root/.cache/huggingface",
+            "VLLM_NO_USAGE_STATS": "1",
+        })
+        .add_local_file(
+            "deployment/vllm-constraints.txt",
+            "/root/vllm-constraints.txt",
+            copy=True,
+        )
+        .run_commands(
+            "uv pip install --system --constraint /root/vllm-constraints.txt "
+            "'modal>=1.6.4,<2.0.0' "
+            "'langgraph>=1.2.24,<2.0.0' "
+            "'fastapi>=0.115,<1.0' "
+            "'uvicorn[standard]>=0.30' "
+            "'httpx>=0.27' "
+            "'pydantic>=2.8' "
+            "'python-dotenv>=1.0' "
+            "'google-cloud-firestore>=2.16' "
+            "'google-auth[requests]>=2.35' "
+            "'prometheus-client>=0.21' "
+            "'opentelemetry-api>=1.27' "
+            "'opentelemetry-sdk>=1.27' "
+            "'opentelemetry-exporter-otlp-proto-http>=1.27' "
+            "'langfuse>=5.0,<6' "
+            "'sentence-transformers>=3.0,<6.0'"
+        )
+        .add_local_python_source(
+            "research_agent",
+            "research_core",
+            "research_observability",
+            copy=True,
+        )
     )
-    .entrypoint([])
-    .env({
-        "HF_HOME": "/root/.cache/huggingface",
-        "VLLM_NO_USAGE_STATS": "1",
-    })
-    .add_local_file(
-        "deployment/vllm-constraints.txt",
-        "/root/vllm-constraints.txt",
-        copy=True,
+
+
+def _build_api_image():
+    """A CPU-only image for the HTTP control plane; no CUDA, vLLM or Torch stack."""
+    return (
+        modal.Image.debian_slim(python_version="3.11")
+        .uv_pip_install(
+            "modal>=1.6.4,<2.0.0",
+            "langgraph>=1.2.24,<2.0.0",
+            "fastapi>=0.115,<1.0",
+            "uvicorn[standard]>=0.30",
+            "httpx>=0.27",
+            "pydantic>=2.8",
+            "python-dotenv>=1.0",
+            "google-cloud-firestore>=2.16",
+            "google-auth[requests]>=2.35",
+            "prometheus-client>=0.21",
+            "opentelemetry-api>=1.27",
+            "opentelemetry-sdk>=1.27",
+            "opentelemetry-exporter-otlp-proto-http>=1.27",
+            "langfuse>=5.0,<6",
+        )
+        .add_local_python_source(
+            "research_agent",
+            "research_core",
+            "research_observability",
+            copy=True,
+        )
     )
-    .run_commands(
-        "uv pip install --system --constraint /root/vllm-constraints.txt "
-        "'modal>=1.6.4,<2.0.0' "
-        "'langgraph>=1.2.24,<2.0.0' "
-        "'fastapi>=0.115,<1.0' "
-        "'uvicorn[standard]>=0.30' "
-        "'httpx>=0.27' "
-        "'pydantic>=2.8' "
-        "'python-dotenv>=1.0' "
-        "'google-cloud-firestore>=2.16' "
-        "'google-auth[requests]>=2.35' "
-        "'prometheus-client>=0.21' "
-        "'opentelemetry-api>=1.27' "
-        "'opentelemetry-sdk>=1.27' "
-        "'opentelemetry-exporter-otlp-proto-http>=1.27' "
-        "'langfuse>=5.0,<6' "
-        "'sentence-transformers>=3.0,<6.0'"
-    )
-    .add_local_python_source(
-        "research_agent",
-        "research_core",
-        "research_observability",
-    )
+
+
+worker_image = (
+    modal.Image.from_name(WORKER_IMAGE_NAME)
+    if USE_NAMED_IMAGES
+    else _build_worker_image()
 )
+api_image = (
+    modal.Image.from_name(API_IMAGE_NAME)
+    if USE_NAMED_IMAGES
+    else _build_api_image()
+)
+
+
+@app.local_entrypoint()
+def publish_runtime_images() -> None:
+    """Build and publish reusable named images before deploying the Modal App."""
+    worker = _build_worker_image()
+    api = _build_api_image()
+    with modal.enable_output():
+        worker.build(app)
+        worker.publish(WORKER_IMAGE_NAME)
+        api.build(app)
+        api.publish(API_IMAGE_NAME)
+    print(
+        "Published named Modal images: "
+        f"worker={WORKER_IMAGE_NAME}, api={API_IMAGE_NAME}",
+        flush=True,
+    )
 
 _cached_graph = None
 _cached_search_provider = None
@@ -312,34 +387,35 @@ def _ensure_vllm_server(
         if phase_callback is not None:
             phase_callback("vllm_health_ready")
 
-        # A real completion verifies the chat template, model ID and MTP-enabled
-        # engine startup before the research graph starts accepting model calls.
-        smoke = httpx.post(
-            f"{VLLM_SERVER_URL}/v1/chat/completions",
-            json={
-                "model": model_id,
-                "messages": [{"role": "user", "content": "Reply with exactly READY."}],
-                "temperature": 0.0,
-                "max_tokens": 12,
-                "chat_template_kwargs": {"enable_thinking": False},
-            },
-            timeout=90.0,
-        )
-        try:
-            smoke.raise_for_status()
-            choices = smoke.json().get("choices") or []
-            answer = choices[0].get("message", {}).get("content") if choices else None
-            if not isinstance(answer, str) or not answer.strip():
-                raise RuntimeError("The vLLM smoke test returned an empty completion.")
-        except Exception as exc:
-            logs = _vllm_log_tail()
-            _stop_vllm_process()
-            raise RuntimeError(
-                f"Qwen3.5 vLLM smoke test failed ({type(exc).__name__}). Last server log lines:\n{logs}"
-            ) from exc
+        if not enable_sleep_mode:
+            # A real completion verifies the chat template, model ID and MTP-enabled
+            # engine startup before the research graph starts accepting model calls.
+            smoke = httpx.post(
+                f"{VLLM_SERVER_URL}/v1/chat/completions",
+                json={
+                    "model": model_id,
+                    "messages": [{"role": "user", "content": "Reply with exactly READY."}],
+                    "temperature": 0.0,
+                    "max_tokens": 12,
+                    "chat_template_kwargs": {"enable_thinking": False},
+                },
+                timeout=90.0,
+            )
+            try:
+                smoke.raise_for_status()
+                choices = smoke.json().get("choices") or []
+                answer = choices[0].get("message", {}).get("content") if choices else None
+                if not isinstance(answer, str) or not answer.strip():
+                    raise RuntimeError("The vLLM smoke test returned an empty completion.")
+            except Exception as exc:
+                logs = _vllm_log_tail()
+                _stop_vllm_process()
+                raise RuntimeError(
+                    f"Qwen3.5 vLLM smoke test failed ({type(exc).__name__}). Last server log lines:\n{logs}"
+                ) from exc
 
-        if phase_callback is not None:
-            phase_callback("vllm_smoke_complete")
+            if phase_callback is not None:
+                phase_callback("vllm_smoke_complete")
         _resolved_model_revision = resolved_revision
         hf_cache.commit()
         logger.info(
@@ -432,7 +508,7 @@ def _get_research_graph(
 
 
 @app.function(
-    image=base_image,
+    image=worker_image,
     gpu="L4",
     cpu=8,
     memory=32768,
@@ -461,7 +537,7 @@ def smoke_test_qwen35_vllm() -> dict[str, str]:
 
 
 @app.function(
-    image=base_image,
+    image=worker_image,
     gpu="L4",
     cpu=8,
     memory=32768,
@@ -513,9 +589,17 @@ def _execute_research_task(
                     if api_created_at:
                         try:
                             created = datetime.fromisoformat(api_created_at.replace("Z", "+00:00"))
-                            timings["queue_to_worker_seconds"] = round(
+                            queue_to_worker = round(
                                 (worker_started_at - created).total_seconds(), 3
                             )
+                            timings["queue_to_worker_seconds"] = queue_to_worker
+                            if runtime_metadata is not None:
+                                wake_seconds = float(runtime_metadata.get("snapshot_wake_seconds", 0.0))
+                                timings["snapshot_wake_seconds"] = wake_seconds
+                                timings["modal_pre_worker_seconds"] = round(
+                                    max(0.0, queue_to_worker - wake_seconds), 3
+                                )
+                                current["worker_runtime"] = dict(runtime_metadata)
                             current["timings"] = timings
                         except (TypeError, ValueError):
                             logger.warning("Could not parse API job creation timestamp for %s", request_id)
@@ -536,6 +620,19 @@ def _execute_research_task(
                 )
 
         mark_phase("worker_started")
+        startup_timings = dict(
+            (progress_store.get(request_id, {}) or {}).get("timings") or {}
+        )
+        queue_to_worker = startup_timings.get("queue_to_worker_seconds")
+        modal_pre_worker = startup_timings.get("modal_pre_worker_seconds")
+        snapshot_wake = startup_timings.get("snapshot_wake_seconds")
+        startup_message = "The GPU worker has started preparing the research workflow."
+        if queue_to_worker is not None and snapshot_wake is not None:
+            startup_message = (
+                f"Request-to-worker start: {queue_to_worker:.1f}s; "
+                f"pre-worker scheduling/container restore: {modal_pre_worker:.1f}s; "
+                f"snapshot wake hook: {snapshot_wake:.1f}s."
+            )
         _record_progress(
             progress_store,
             request_id,
@@ -544,7 +641,7 @@ def _execute_research_task(
             new_events=[{
                 "type": "worker_started",
                 "title": "Research worker started",
-                "message": "The GPU worker has started preparing the research workflow.",
+                "message": startup_message,
                 "created_at": worker_started_at.isoformat(),
             }],
         )
@@ -571,7 +668,8 @@ def _execute_research_task(
                     "title": "GPU research worker restored from snapshot",
                     "message": (
                         "The model, retrieval encoders, and research graph were restored from "
-                        f"a prepared snapshot; the vLLM wake hook took {wake_seconds:.2f}s."
+                        f"snapshot generation {runtime_metadata.get('snapshot_generation_id')}; "
+                        f"the full vLLM wake hook took {wake_seconds:.2f}s."
                     ),
                     "created_at": datetime.now(timezone.utc).isoformat(),
                     "elapsed_seconds": wake_seconds,
@@ -677,42 +775,53 @@ def _vllm_sleep_for_snapshot() -> None:
     response.raise_for_status()
 
 
-def _vllm_wake_after_snapshot() -> None:
+def _vllm_wake_after_snapshot() -> dict[str, float]:
+    """Wake the level-1-sleeping engine and time the HTTP wake + health-ready phases."""
+    started = time.perf_counter()
     response = httpx.post(f"{VLLM_SERVER_URL}/wake_up", timeout=120.0)
     response.raise_for_status()
+    wake_request_seconds = round(time.perf_counter() - started, 3)
+
+    health_started = time.perf_counter()
     deadline = time.monotonic() + 300
     while time.monotonic() < deadline:
         if _vllm_is_healthy():
-            return
+            return {
+                "wake_request_seconds": wake_request_seconds,
+                "health_ready_seconds": round(time.perf_counter() - health_started, 3),
+            }
         if _vllm_process is not None and _vllm_process.poll() is not None:
-            raise RuntimeError(f"vLLM exited after snapshot restore (exit_code={_vllm_process.returncode}).")
+            raise RuntimeError(
+                f"vLLM exited after snapshot restore (exit_code={_vllm_process.returncode})."
+            )
         time.sleep(1)
     raise TimeoutError("vLLM did not become healthy after GPU snapshot wake-up.")
 
 
-def _vllm_snapshot_warmup(model_id: str) -> None:
-    """Warm the same text-only endpoint before Modal captures CPU/GPU state."""
-    for _ in range(3):
-        response = httpx.post(
-            f"{VLLM_SERVER_URL}/v1/chat/completions",
-            json={
-                "model": model_id,
-                "messages": [{"role": "user", "content": "Reply with exactly SNAPSHOT_READY."}],
-                "temperature": 0.0,
-                "max_tokens": 12,
-                "chat_template_kwargs": {"enable_thinking": False},
-            },
-            timeout=120.0,
-        )
-        response.raise_for_status()
-        choices = response.json().get("choices") or []
-        answer = choices[0].get("message", {}).get("content") if choices else None
-        if not isinstance(answer, str) or not answer.strip():
-            raise RuntimeError("Snapshot warm-up returned an empty completion.")
+def _vllm_snapshot_warmup(model_id: str) -> float:
+    """Run one small completion to warm or validate the restored text-only endpoint."""
+    started = time.perf_counter()
+    response = httpx.post(
+        f"{VLLM_SERVER_URL}/v1/chat/completions",
+        json={
+            "model": model_id,
+            "messages": [{"role": "user", "content": "Reply with exactly SNAPSHOT_READY."}],
+            "temperature": 0.0,
+            "max_tokens": 12,
+            "chat_template_kwargs": {"enable_thinking": False},
+        },
+        timeout=120.0,
+    )
+    response.raise_for_status()
+    choices = response.json().get("choices") or []
+    answer = choices[0].get("message", {}).get("content") if choices else None
+    if not isinstance(answer, str) or not answer.strip():
+        raise RuntimeError("Snapshot warm-up returned an empty completion.")
+    return round(time.perf_counter() - started, 3)
 
 
 @app.cls(
-    image=base_image,
+    image=worker_image,
     gpu="L4",
     cpu=8,
     memory=32768,
@@ -742,7 +851,7 @@ class SnapshotEnabledResearchWorker:
         # The retrieval future is complete now. Stop its idle thread before Modal
         # captures process memory; the loaded encoder objects remain in the graph.
         _retrieval_models_executor.shutdown(wait=True)
-        _vllm_snapshot_warmup(self.snapshot_model_id)
+        self.snapshot_prepare_warmup_seconds = _vllm_snapshot_warmup(self.snapshot_model_id)
         hf_cache.commit()
         self.snapshot_prepare_seconds = round(time.perf_counter() - started, 3)
         self.snapshot_prepared_at = datetime.now(timezone.utc).isoformat()
@@ -759,14 +868,19 @@ class SnapshotEnabledResearchWorker:
     def wake_after_restore(self) -> None:
         wake_started = time.perf_counter()
         self.container_instance_id = uuid.uuid4().hex
-        _vllm_wake_after_snapshot()
-        _vllm_snapshot_warmup(self.snapshot_model_id)
-        self.snapshot_wake_seconds = round(time.perf_counter() - wake_started, 3)
+        wake_timings = _vllm_wake_after_snapshot()
+        warmup_seconds = _vllm_snapshot_warmup(self.snapshot_model_id)
+        self.snapshot_wake_timings = {
+            **wake_timings,
+            "post_restore_inference_seconds": warmup_seconds,
+            "total_seconds": round(time.perf_counter() - wake_started, 3),
+        }
+        self.snapshot_wake_seconds = self.snapshot_wake_timings["total_seconds"]
         logger.info(
-            "Research snapshot restored: generation=%s container=%s wake_seconds=%.3f",
+            "Research snapshot restored: generation=%s container=%s wake_timings=%s",
             self.snapshot_generation_id,
             self.container_instance_id,
-            self.snapshot_wake_seconds,
+            json.dumps(self.snapshot_wake_timings, sort_keys=True),
         )
 
     @modal.method()
@@ -781,7 +895,9 @@ class SnapshotEnabledResearchWorker:
                 "snapshot_generation_id": self.snapshot_generation_id,
                 "snapshot_container_instance_id": self.container_instance_id,
                 "snapshot_wake_seconds": self.snapshot_wake_seconds,
+                "snapshot_wake_timings": self.snapshot_wake_timings,
                 "snapshot_prepare_seconds": self.snapshot_prepare_seconds,
+                "snapshot_prepare_warmup_seconds": self.snapshot_prepare_warmup_seconds,
                 "snapshot_prepared_at": self.snapshot_prepared_at,
             },
         )
@@ -799,6 +915,8 @@ class SnapshotEnabledResearchWorker:
             "container_instance_id": self.container_instance_id,
             "snapshot_prepare_seconds": self.snapshot_prepare_seconds,
             "snapshot_wake_seconds": self.snapshot_wake_seconds,
+            "snapshot_wake_timings": self.snapshot_wake_timings,
+            "snapshot_prepare_warmup_seconds": self.snapshot_prepare_warmup_seconds,
             "snapshot_restore": "passed",
             "post_restore_inference": "passed",
             "fast_boot": "disabled",
@@ -820,7 +938,7 @@ def warm_snapshot_research_worker() -> None:
 
 
 @app.cls(
-    image=base_image,
+    image=worker_image,
     gpu="L4",
     cpu=8,
     memory=32768,
@@ -904,7 +1022,7 @@ class Qwen35SnapshotSmokeTest:
 
 
 @app.function(
-    image=base_image,
+    image=api_image,
     timeout=1200,
     max_containers=3,
     env={"MODAL_RESEARCH_USE_GPU_SNAPSHOT": os.getenv("MODAL_RESEARCH_USE_GPU_SNAPSHOT", "true")},
