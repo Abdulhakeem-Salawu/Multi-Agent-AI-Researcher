@@ -85,3 +85,6 @@ jobs:
           PY
       - name: Deploy private GPU research service
         run: modal deploy deployment/modal_research_app.py
+      - name: Run real L4 inference smoke test
+        timeout-minutes: 20
+        run: modal run deployment/modal_research_app.py::smoke_test_qwen35_vllm
