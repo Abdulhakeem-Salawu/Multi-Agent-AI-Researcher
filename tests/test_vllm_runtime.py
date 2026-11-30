@@ -64,5 +64,6 @@ def test_qwen35_vllm_command_accepts_overrides():
     ],
 )
 def test_qwen35_vllm_command_rejects_invalid_configuration(kwargs):
+    configuration = {"revision": "main", **kwargs}
     with pytest.raises(ValueError):
-        build_qwen35_vllm_command(revision="main", **kwargs)
+        build_qwen35_vllm_command(**configuration)
