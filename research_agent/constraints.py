@@ -146,6 +146,12 @@ def extract_deterministic_constraints(question: str) -> list[ResearchConstraint]
         for match in pattern.finditer(question):
             source_text = match.group(0).strip()
             target = (match.groupdict().get("target") or "").strip(" ,.;:")
+            target = re.sub(
+                r"\s+(?:from|in)\s+(?:the\s+)?(?:research|report|analysis|answer)$",
+                "",
+                target,
+                flags=re.IGNORECASE,
+            )
             if len(source_text) < 3 or not target:
                 continue
             found.append(
@@ -399,7 +405,7 @@ def _deterministic_constraint_result(
         target = (constraint.target or "").casefold()
         if "table" in target:
             matched = bool(
-                re.search(r"(?m)^\\s*\\|?.+\\|.+\\n\\s*\\|?\\s*:?-{3,}", text)
+                re.search(r"(?m)^\s*\|?.+\|.+\n\s*\|?\s*:?-{3,}", text)
             )
             return (
                 "satisfied" if matched else "violated",
@@ -407,13 +413,13 @@ def _deterministic_constraint_result(
                 else "No Markdown table header and separator row were found.",
             )
         if "bullet" in target:
-            count = len(re.findall(r"(?m)^\\s*[-*+]\\s+", text))
+            count = len(re.findall(r"(?m)^\s*[-*+]\s+", text))
             return (
                 "satisfied" if count else "violated",
                 f"Detected {count} bullet-list item(s).",
             )
         if "numbered" in target:
-            count = len(re.findall(r"(?m)^\\s*\\d+[.)]\\s+", text))
+            count = len(re.findall(r"(?m)^\s*\d+[.)]\s+", text))
             return (
                 "satisfied" if count else "violated",
                 f"Detected {count} numbered-list item(s).",
@@ -430,7 +436,7 @@ def _deterministic_constraint_result(
 
     if constraint.category == "length":
         match = re.search(
-            r"(\\d+)\\s*(words?|pages?|sources?|references?|sections?|bullets?|items?)",
+            r"(\d+)\s*(words?|pages?|sources?|references?|sections?|bullets?|items?)",
             constraint.target or "",
             re.IGNORECASE,
         )
@@ -439,15 +445,15 @@ def _deterministic_constraint_result(
         limit = int(match.group(1))
         unit = match.group(2).casefold()
         if unit.startswith("word"):
-            actual = len(re.findall(r"\\b[\\w'-]+\\b", text))
+            actual = len(re.findall(r"\b[\w'-]+\b", text))
         elif unit.startswith(("source", "reference")):
-            actual = len(set(re.findall(r"\\[S\\d+\\]", text)))
+            actual = len(set(re.findall(r"\\[S\d+\\]", text)))
         elif unit.startswith("bullet"):
-            actual = len(re.findall(r"(?m)^\\s*[-*+]\\s+", text))
+            actual = len(re.findall(r"(?m)^\s*[-*+]\s+", text))
         elif unit.startswith("item"):
-            actual = len(re.findall(r"(?m)^\\s*(?:[-*+]\\s+|\\d+[.)]\\s+)", text))
+            actual = len(re.findall(r"(?m)^\s*(?:[-*+]\s+|\d+[.)]\s+)", text))
         elif unit.startswith("section"):
-            actual = len(re.findall(r"(?m)^\\s*#{1,6}\\s+", text))
+            actual = len(re.findall(r"(?m)^\s*#{1,6}\s+", text))
         else:
             return None
 
