@@ -660,7 +660,6 @@ def _vllm_snapshot_warmup(model_id: str) -> None:
 
 
 @app.cls(
-    name="qwen35-snapshot-smoke",
     image=base_image,
     gpu="L4",
     cpu=8,
