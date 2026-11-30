@@ -44,6 +44,8 @@ jobs:
                   value = "".join(os.environ[key].splitlines()).strip()
                   output.write(key + "=" + value + chr(10))
           PY
-      - name: Run one isolated snapshot cold-start probe
-        timeout-minutes: 15
+      - name: Inspect the previous timed-out Modal invocation
+        env:
+          MODAL_INSPECT_FUNCTION_CALL_ID: fc-01M8P7ZYTKNH5B7EJTNC4EVRA8
+        timeout-minutes: 3
         run: python -u deployment/run_modal_snapshot_smoke.py
