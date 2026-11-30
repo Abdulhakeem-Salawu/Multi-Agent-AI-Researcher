@@ -42,8 +42,15 @@ jobs:
           LANGFUSE_BASE_URL: ${{ secrets.LANGFUSE_BASE_URL || vars.LANGFUSE_BASE_URL || 'https://cloud.langfuse.com' }}
           LANGFUSE_TRACE_CONTENT: ${{ secrets.LANGFUSE_TRACE_CONTENT || vars.LANGFUSE_TRACE_CONTENT || 'true' }}
           OTEL_SERVICE_NAME: multi-agent-ai-researcher-modal
-          MODAL_RESEARCH_MODEL_ID: Qwen/Qwen3-1.7B
+          MODAL_RESEARCH_MODEL_ID: axteam/Qwen3.5-4B-AWQ-4bit
           MODAL_RESEARCH_MODEL_REVISION: main
+          MODAL_RESEARCH_MAX_MODEL_LEN: "32768"
+          MODAL_RESEARCH_MAX_NUM_SEQS: "8"
+          MODAL_RESEARCH_MAX_NEW_TOKENS: "4096"
+          MODAL_RESEARCH_SPECULATIVE_TOKENS: "1"
+          MODAL_RESEARCH_GPU_MEMORY_UTILIZATION: "0.88"
+          MODAL_RESEARCH_LLM_TIMEOUT_SECONDS: "180"
+          MODAL_RESEARCH_VLLM_STARTUP_TIMEOUT_SECONDS: "600"
         run: |
           python - <<'PY'
           import os
@@ -61,6 +68,13 @@ jobs:
               "OTEL_SERVICE_NAME",
               "MODAL_RESEARCH_MODEL_ID",
               "MODAL_RESEARCH_MODEL_REVISION",
+              "MODAL_RESEARCH_MAX_MODEL_LEN",
+              "MODAL_RESEARCH_MAX_NUM_SEQS",
+              "MODAL_RESEARCH_MAX_NEW_TOKENS",
+              "MODAL_RESEARCH_SPECULATIVE_TOKENS",
+              "MODAL_RESEARCH_GPU_MEMORY_UTILIZATION",
+              "MODAL_RESEARCH_LLM_TIMEOUT_SECONDS",
+              "MODAL_RESEARCH_VLLM_STARTUP_TIMEOUT_SECONDS",
           )
           with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
               for key in keys:

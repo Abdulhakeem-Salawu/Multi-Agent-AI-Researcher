@@ -80,8 +80,9 @@ Configure these values in the deployment shell or project `.env` file before dep
 
 - `TAVILY_KEY` (or `TAVILY_API_KEY`) for live search.
 - `HF_TOKEN` if Hugging Face requires authentication for the selected model.
-- `MODAL_RESEARCH_MODEL_ID=Qwen/Qwen3-1.7B` (optional; this is the default).
-- `MODAL_RESEARCH_MODEL_REVISION=main` (optional; the model adapter resolves the ref to an immutable commit).
+- `MODAL_RESEARCH_MODEL_ID=axteam/Qwen3.5-4B-AWQ-4bit` (the default AWQ INT4 checkpoint).
+- `MODAL_RESEARCH_MODEL_REVISION=main` (resolved to an immutable Hugging Face commit before launch).
+- Optional serving limits: `MODAL_RESEARCH_MAX_MODEL_LEN=32768`, `MODAL_RESEARCH_MAX_NUM_SEQS=8`, `MODAL_RESEARCH_GPU_MEMORY_UTILIZATION=0.88`, `MODAL_RESEARCH_SPECULATIVE_TOKENS=1`, `MODAL_RESEARCH_MAX_NEW_TOKENS=4096`.
 - Langfuse keys and URL, `LANGFUSE_TRACE_CONTENT=true`, and OTLP exporter settings when observability is enabled.
 
 Deploy:
@@ -90,7 +91,7 @@ Deploy:
 modal deploy deployment/modal_research_app.py
 ```
 
-The app is named `multi-agent-ai-researcher`. Its `research_api` function runs the existing LangGraph graph with a container-scoped Qwen model on an L4 GPU, uses the shared Qwen Hugging Face cache volume, and exposes `/health` plus `POST /v1/research`. Modal scales to at most two GPU containers in this initial configuration. Model loading happens during container startup, so the first request to a cold container has additional latency.
+The app is named `multi-agent-ai-researcher`. Its `research_api` function runs the existing LangGraph graph. Each L4 GPU worker starts a local vLLM 0.32.0 server with the AWQ INT4 Qwen3.5-4B checkpoint, BF16 MTP head, Qwen3.5 MTP speculative decoding, and text-only model loading. The graph calls that local server through the existing OpenAI-compatible model adapter; the public Modal API remains `/health` plus the existing research job endpoints. The shared Hugging Face cache volume stores model files between containers. Modal scales to at most two GPU containers in this initial configuration. Model loading and a real completion smoke test happen during worker startup, so the first request to a cold container has additional latency. See [Qwen3.5 vLLM runtime notes](QWEN35_VLLM.md) for the exact runtime settings and compatibility details.
 
 ### Create a dedicated proxy token
 
