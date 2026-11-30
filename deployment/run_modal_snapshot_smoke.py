@@ -14,8 +14,9 @@ def main() -> None:
     worker = worker_class()
     results = []
 
-    # The experimental worker has scaledown_window=5. Waiting 15 seconds after
-    # each completed call gives Modal time to scale to zero before the next call.
+    # single_use_containers=True forces a new container for every input.
+    # Each worker reports both a per-container UUID and its snapshot-generation
+    # UUID, allowing us to distinguish real snapshot restores from warm reuse.
     for attempt in range(1, 6):
         started = time.perf_counter()
         result = worker.run_smoke_test.remote()
@@ -24,25 +25,40 @@ def main() -> None:
             raise RuntimeError(f"Snapshot smoke test {attempt} returned an unexpected status: {result}")
         item = {
             "attempt": attempt,
-            "probe_kind": "scale_to_zero_cold_start",
+            "probe_kind": "single_use_container_snapshot_restore",
             "elapsed_seconds": elapsed,
             **result,
         }
         results.append(item)
         print(json.dumps(item, sort_keys=True), flush=True)
-        if attempt < 5:
-            time.sleep(15)
+
+    container_ids = [item.get("container_instance_id") for item in results]
+    snapshot_ids = {item.get("snapshot_generation_id") for item in results}
+    if len(set(container_ids)) != len(results) or None in container_ids:
+        raise RuntimeError(
+            "Cold-start isolation failed: expected a distinct, non-empty container ID for every probe."
+        )
+    if len(snapshot_ids) != 1 or None in snapshot_ids:
+        raise RuntimeError(
+            "Snapshot generation changed between probes; the run did not consistently restore one snapshot."
+        )
+    if not all(item.get("snapshot_restore") == "passed" for item in results):
+        raise RuntimeError("At least one probe did not pass the snapshot-restore check.")
+    if not all(item.get("post_restore_inference") == "passed" for item in results):
+        raise RuntimeError("At least one restored container failed its inference smoke test.")
 
     print(
         json.dumps(
             {
                 "status": "ok",
                 "snapshot_probe_count": len(results),
-                "probe_strategy": "five calls separated by 15 seconds against a five-second scaledown window",
+                "distinct_container_count": len(set(container_ids)),
+                "snapshot_generation_id": next(iter(snapshot_ids)),
+                "container_instance_ids": container_ids,
+                "snapshot_wake_seconds": [item.get("snapshot_wake_seconds") for item in results],
                 "elapsed_seconds": [item["elapsed_seconds"] for item in results],
-                "all_restored_inference_passed": all(
-                    item.get("post_restore_inference") == "passed" for item in results
-                ),
+                "all_distinct_containers_restored_same_snapshot": True,
+                "all_restored_inference_passed": True,
             },
             sort_keys=True,
         ),
