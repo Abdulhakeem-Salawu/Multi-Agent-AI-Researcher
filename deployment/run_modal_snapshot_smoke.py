@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import builtins
 import json
+import os
 import time
 
 APP_NAME = "multi-agent-ai-researcher"
@@ -14,8 +15,61 @@ def emit(event: str, **fields: object) -> None:
     print(json.dumps({"event": event, **fields}, sort_keys=True), flush=True)
 
 
+def inspect_existing_call(modal, function_call_id: str) -> None:
+    """Read retained logs and execution-graph state without allocating a GPU."""
+    emit("inspect_existing_function_call", function_call_id=function_call_id)
+    call = modal.FunctionCall.from_id(function_call_id)
+
+    try:
+        graph = call.get_call_graph()
+        emit(
+            "modal_call_graph",
+            nodes=[
+                {
+                    "input_id": node.input_id,
+                    "function_name": node.function_name,
+                    "module_name": node.module_name,
+                    "status": getattr(node.status, "name", str(node.status)),
+                }
+                for node in graph
+            ],
+        )
+    except modal.exception.Error as exc:
+        emit("modal_call_graph_unavailable", error_type=type(exc).__name__, message=str(exc))
+
+    try:
+        entries = list(call.logs.tail(entries=50))
+        emit(
+            "modal_call_logs",
+            count=len(entries),
+            entries=[
+                {
+                    "timestamp": entry.timestamp.isoformat(),
+                    "source": str(entry.source),
+                    "message": entry.message.rstrip(),
+                }
+                for entry in entries
+            ],
+        )
+    except modal.exception.Error as exc:
+        emit("modal_call_logs_unavailable", error_type=type(exc).__name__, message=str(exc))
+
+    try:
+        result = call.get(timeout=0)
+        emit("modal_call_result_available", result=result)
+    except (builtins.TimeoutError, modal.exception.TimeoutError):
+        emit("modal_call_result_not_available")
+    except modal.exception.Error as exc:
+        emit("modal_call_result_error", error_type=type(exc).__name__, message=str(exc))
+
+
 def main() -> None:
     import modal
+
+    inspect_call_id = os.getenv("MODAL_INSPECT_FUNCTION_CALL_ID", "").strip()
+    if inspect_call_id:
+        inspect_existing_call(modal, inspect_call_id)
+        return
 
     emit("lookup_snapshot_class", app=APP_NAME, class_name=SNAPSHOT_CLASS_NAME)
     worker_class = modal.Cls.from_name(APP_NAME, SNAPSHOT_CLASS_NAME)
