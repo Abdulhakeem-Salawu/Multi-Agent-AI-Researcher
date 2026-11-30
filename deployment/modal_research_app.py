@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import logging
 import os
-from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -143,6 +143,7 @@ base_image = (
 )
 
 _cached_graph = None
+_cached_search_provider = None
 _retrieval_models_future = None
 _retrieval_models_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="retrieval-init")
 
@@ -340,25 +341,33 @@ def _ensure_vllm_server(
 
 
 class _FirstCallTrackingSearchProvider:
-    """Record the first live search request once, even when researcher nodes run in parallel."""
+    """Record the first live request for each job using the cached research graph."""
 
-    def __init__(self, delegate, phase_callback: Callable[[str], None]) -> None:
+    def __init__(self, delegate) -> None:
         self._delegate = delegate
-        self._phase_callback = phase_callback
         self._lock = threading.Lock()
         self._recorded = False
+        self._phase_callback: Callable[[str], None] | None = None
+
+    def set_on_search_started(self, callback: Callable[[str], None] | None) -> None:
+        # Modal currently runs one input per container by default. Resetting this
+        # callback before each graph invocation avoids retaining the first job's
+        # timer when a container is reused for subsequent jobs.
+        with self._lock:
+            self._phase_callback = callback
+            self._recorded = False
 
     def search(self, query: str, max_results: int = 8):
         with self._lock:
-            should_record = not self._recorded
+            callback = self._phase_callback if not self._recorded else None
             self._recorded = True
-        if should_record:
-            self._phase_callback("first_tavily_call")
+        if callback is not None:
+            callback("first_tavily_call")
         return self._delegate.search(query, max_results=max_results)
 
 
 def _get_research_graph(phase_callback: Callable[[str], None] | None = None):
-    global _cached_graph, _resolved_model_revision
+    global _cached_graph, _cached_search_provider, _resolved_model_revision
     if _cached_graph is None:
         model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
         model_revision = os.getenv("MODAL_RESEARCH_MODEL_REVISION", "main")
@@ -379,10 +388,8 @@ def _get_research_graph(phase_callback: Callable[[str], None] | None = None):
         if phase_callback is not None:
             phase_callback("retrieval_models_loading_started")
         retrieval_future = _start_retrieval_models(dependencies)
-        dependencies.search_provider = _FirstCallTrackingSearchProvider(
-            dependencies.search_provider,
-            phase_callback or (lambda _phase: None),
-        )
+        _cached_search_provider = _FirstCallTrackingSearchProvider(dependencies.search_provider)
+        dependencies.search_provider = _cached_search_provider
         _resolved_model_revision = _ensure_vllm_server(
             model_id,
             model_revision,
@@ -513,6 +520,8 @@ def run_research_task(question: str, request_id: str) -> dict:
             }],
         )
         graph = _get_research_graph(phase_callback=mark_phase)
+        if _cached_search_provider is not None:
+            _cached_search_provider.set_on_search_started(mark_phase)
         with track_research_run("modal_worker"), observation(
             "research.run",
             metadata={
@@ -599,6 +608,8 @@ def run_research_task(question: str, request_id: str) -> dict:
         )
         raise
     finally:
+        if _cached_search_provider is not None:
+            _cached_search_provider.set_on_search_started(None)
         flush_telemetry()
 
 
