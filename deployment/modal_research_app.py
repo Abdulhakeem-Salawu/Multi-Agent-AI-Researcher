@@ -667,6 +667,7 @@ def _vllm_snapshot_warmup(model_id: str) -> None:
     memory=32768,
     timeout=900,
     max_containers=1,
+    scaledown_window=5,
     volumes={"/root/.cache/huggingface": hf_cache},
     secrets=[runtime_secret],
     enable_memory_snapshot=True,
