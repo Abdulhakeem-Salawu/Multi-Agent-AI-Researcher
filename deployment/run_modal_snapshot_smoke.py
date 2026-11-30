@@ -16,7 +16,7 @@ def main() -> None:
 
     # The experimental worker has scaledown_window=5. Waiting 15 seconds after
     # each completed call gives Modal time to scale to zero before the next call.
-    for attempt in range(1, 4):
+    for attempt in range(1, 6):
         started = time.perf_counter()
         result = worker.run_smoke_test.remote()
         elapsed = round(time.perf_counter() - started, 3)
@@ -24,12 +24,13 @@ def main() -> None:
             raise RuntimeError(f"Snapshot smoke test {attempt} returned an unexpected status: {result}")
         item = {
             "attempt": attempt,
+            "probe_kind": "scale_to_zero_cold_start",
             "elapsed_seconds": elapsed,
             **result,
         }
         results.append(item)
         print(json.dumps(item, sort_keys=True), flush=True)
-        if attempt < 3:
+        if attempt < 5:
             time.sleep(15)
 
     print(
@@ -37,6 +38,7 @@ def main() -> None:
             {
                 "status": "ok",
                 "snapshot_probe_count": len(results),
+                "probe_strategy": "five calls separated by 15 seconds against a five-second scaledown window",
                 "elapsed_seconds": [item["elapsed_seconds"] for item in results],
                 "all_restored_inference_passed": all(
                     item.get("post_restore_inference") == "passed" for item in results
