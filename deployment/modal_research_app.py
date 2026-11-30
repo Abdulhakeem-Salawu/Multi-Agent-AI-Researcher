@@ -32,7 +32,7 @@ from research_observability.tracing import flush_telemetry, observation
 load_dotenv()
 logger = logging.getLogger(__name__)
 
-APP_NAME = "multi-agent-ai-researcher"
+APP_NAME = os.getenv("MODAL_APP_NAME", "multi-agent-ai-researcher").strip()
 DEFAULT_MODEL_ID = "axteam/Qwen3.5-4B-AWQ-4bit"
 HF_CACHE_VOLUME_NAME = "multi-agent-ai-research-qwen-cache"
 PROGRESS_STORE_NAME = "multi-agent-ai-research-progress"
@@ -904,7 +904,8 @@ class SnapshotEnabledResearchWorker:
 
     @modal.method()
     def warmup_snapshot(self) -> dict[str, str | float]:
-        """Deployment-time proof that the prepared graph and restored model are ready."""
+        """Prove that a restored GPU snapshot can execute a real inference."""
+        inference_seconds = _vllm_snapshot_warmup(self.snapshot_model_id)
         return {
             "status": "ok",
             "model": self.snapshot_model_id,
@@ -919,6 +920,7 @@ class SnapshotEnabledResearchWorker:
             "snapshot_prepare_warmup_seconds": self.snapshot_prepare_warmup_seconds,
             "snapshot_restore": "passed",
             "post_restore_inference": "passed",
+            "post_restore_inference_seconds": inference_seconds,
             "fast_boot": "disabled",
             "eager_mode": "disabled",
         }
