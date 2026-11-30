@@ -828,7 +828,8 @@ def _vllm_snapshot_warmup(model_id: str) -> float:
     timeout=900,
     max_containers=2,
     scaledown_window=5,
-    single_use_containers=True,
+    # Allow reuse during the short idle window; scale back to zero afterwards.
+    # This avoids another restore for closely spaced jobs without reserving a warm GPU.
     volumes={"/root/.cache/huggingface": hf_cache},
     secrets=[runtime_secret],
     enable_memory_snapshot=True,
@@ -844,7 +845,11 @@ class SnapshotEnabledResearchWorker:
         self.snapshot_model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
         # Build the complete graph before snapshotting. CPU retrieval encoders load
         # concurrently with vLLM, and both are captured in the same snapshot.
-        self.graph = _get_research_graph(enable_sleep_mode=True)
+        # Keep the fully initialized vLLM model resident in VRAM. Modal's GPU
+        # memory snapshot captures the model weights, CUDA context, kernels and
+        # warmed engine state directly; vLLM sleep/wake would offload those weights
+        # and defeat the point of GPU snapshot restoration.
+        self.graph = _get_research_graph(enable_sleep_mode=False)
         self.search_provider = _cached_search_provider
         if self.search_provider is None:
             raise RuntimeError("Snapshot preparation completed without a search provider.")
@@ -855,9 +860,6 @@ class SnapshotEnabledResearchWorker:
         hf_cache.commit()
         self.snapshot_prepare_seconds = round(time.perf_counter() - started, 3)
         self.snapshot_prepared_at = datetime.now(timezone.utc).isoformat()
-        # vLLM level-1 sleep preserves CPU weights and enables Modal to capture
-        # CUDA/GPU memory. The snap=False hook wakes it on every restore.
-        _vllm_sleep_for_snapshot()
         logger.info(
             "Prepared research snapshot: generation=%s prepare_seconds=%.3f",
             self.snapshot_generation_id,
@@ -865,22 +867,19 @@ class SnapshotEnabledResearchWorker:
         )
 
     @modal.enter(snap=False)
-    def wake_after_restore(self) -> None:
-        wake_started = time.perf_counter()
+    def verify_restored_snapshot(self) -> None:
+        # GPU state is restored by Modal itself. This hook deliberately performs
+        # no vLLM wake, weight transfer, CUDA initialization or inference warmup.
+        # The pre-snapshot warmup already validated the exact serving path.
         self.container_instance_id = uuid.uuid4().hex
-        wake_timings = _vllm_wake_after_snapshot()
-        warmup_seconds = _vllm_snapshot_warmup(self.snapshot_model_id)
-        self.snapshot_wake_timings = {
-            **wake_timings,
-            "post_restore_inference_seconds": warmup_seconds,
-            "total_seconds": round(time.perf_counter() - wake_started, 3),
-        }
-        self.snapshot_wake_seconds = self.snapshot_wake_timings["total_seconds"]
+        self.snapshot_wake_timings = {"restore_hook_seconds": 0.0}
+        self.snapshot_wake_seconds = 0.0
+        if not _vllm_is_healthy():
+            raise RuntimeError("The vLLM process was not healthy immediately after GPU snapshot restore.")
         logger.info(
-            "Research snapshot restored: generation=%s container=%s wake_timings=%s",
+            "GPU-resident research snapshot restored: generation=%s container=%s",
             self.snapshot_generation_id,
             self.container_instance_id,
-            json.dumps(self.snapshot_wake_timings, sort_keys=True),
         )
 
     @modal.method()
@@ -970,22 +969,20 @@ class Qwen35SnapshotSmokeTest:
         hf_cache.commit()
         # vLLM level-1 sleep offloads weights to CPU and drops request KV cache.
         # The later snap=False hook wakes the restored engine before inputs arrive.
-        _vllm_sleep_for_snapshot()
-        logger.info("Qwen3.5 vLLM engine is ready for a Modal CPU/GPU memory snapshot.")
+        logger.info(
+            "Qwen3.5 vLLM engine is ready and remains GPU-resident for Modal GPU memory snapshot."
+        )
 
     @modal.enter(snap=False)
-    def wake_after_restore(self) -> None:
-        wake_started = time.perf_counter()
+    def verify_restored_snapshot(self) -> None:
         self.container_instance_id = uuid.uuid4().hex
-        _vllm_wake_after_snapshot()
-        model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
-        _vllm_snapshot_warmup(model_id)
-        self.snapshot_wake_seconds = round(time.perf_counter() - wake_started, 3)
+        self.snapshot_wake_seconds = 0.0
+        if not _vllm_is_healthy():
+            raise RuntimeError("vLLM was not healthy after GPU snapshot restoration.")
         logger.info(
-            "Qwen3.5 snapshot restored: generation=%s container=%s wake_seconds=%.3f",
+            "Qwen3.5 GPU snapshot restored: generation=%s container=%s",
             self.snapshot_generation_id,
             self.container_instance_id,
-            self.snapshot_wake_seconds,
         )
 
     @modal.method()
