@@ -8,7 +8,7 @@ import modal
 
 
 APP_NAME = "multi-agent-ai-researcher"
-SNAPSHOT_CLASS_NAME = "qwen35-snapshot-smoke"
+SNAPSHOT_CLASS_NAME = "Qwen35SnapshotSmokeTest"
 
 
 def main() -> None:
