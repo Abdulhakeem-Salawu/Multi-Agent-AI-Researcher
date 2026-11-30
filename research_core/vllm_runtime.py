@@ -12,7 +12,7 @@ def build_qwen35_vllm_command(
     revision: str,
     max_model_len: int = 32768,
     max_num_seqs: int = 8,
-    speculative_tokens: int = 2,
+    speculative_tokens: int = 1,
     gpu_memory_utilization: float = 0.88,
     host: str = "127.0.0.1",
     port: int = 8000,
@@ -60,7 +60,7 @@ def build_qwen35_vllm_command(
         "--speculative-config",
         json.dumps(
             {
-                "method": "qwen3_next_mtp",
+                "method": "mtp",
                 "num_speculative_tokens": speculative_tokens,
             }
         ),

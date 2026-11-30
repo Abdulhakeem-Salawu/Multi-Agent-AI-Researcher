@@ -8,7 +8,7 @@ The Modal research worker now serves the research graph through a local vLLM 0.3
 - Quantization: AWQ INT4 (W4A16, compressed-tensors)
 - Activations and MTP head: BF16
 - Serving engine: vLLM 0.32.0, CUDA 13 image
-- Speculative decoding: `qwen3_next_mtp`, 2 speculative tokens
+- Speculative decoding: native `mtp`, 1 speculative token
 - Text-only: `--language-model-only`
 - Context: 32,768 tokens
 - Max active sequences: 8 per GPU worker
@@ -46,7 +46,7 @@ The Modal deploy workflow sets these defaults:
 | `MODAL_RESEARCH_MAX_MODEL_LEN` | `32768` |
 | `MODAL_RESEARCH_MAX_NUM_SEQS` | `8` |
 | `MODAL_RESEARCH_MAX_NEW_TOKENS` | `4096` |
-| `MODAL_RESEARCH_SPECULATIVE_TOKENS` | `2` |
+| `MODAL_RESEARCH_SPECULATIVE_TOKENS` | `1` |
 | `MODAL_RESEARCH_GPU_MEMORY_UTILIZATION` | `0.88` |
 | `MODAL_RESEARCH_LLM_TIMEOUT_SECONDS` | `180` |
 | `MODAL_RESEARCH_VLLM_STARTUP_TIMEOUT_SECONDS` | `600` |

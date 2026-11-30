@@ -32,8 +32,8 @@ def test_qwen35_vllm_command_uses_awq_text_only_bf16_mtp_configuration():
     speculative = json.loads(_option_value(command, "--speculative-config"))
     assert template_kwargs == {"enable_thinking": False}
     assert speculative == {
-        "method": "qwen3_next_mtp",
-        "num_speculative_tokens": 2,
+        "method": "mtp",
+        "num_speculative_tokens": 1,
     }
 
 

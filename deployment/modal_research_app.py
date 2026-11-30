@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 import os
 import subprocess
@@ -18,12 +17,12 @@ from research_agent.dependencies import build_default_dependencies
 from research_agent.graph import build_research_graph
 from research_agent.modal_service import create_modal_research_api
 from research_core.llm import OpenAICompatibleChatModel
-from research_core.vllm_runtime import build_qwen35_vllm_command
 from research_core.retrieval import (
     SentenceTransformerCrossEncoder,
     SentenceTransformerSemanticScorer,
 )
 from research_core.schemas import ResearchReport
+from research_core.vllm_runtime import build_qwen35_vllm_command
 from research_observability.metrics import track_research_run
 from research_observability.tracing import flush_telemetry, observation
 
@@ -171,7 +170,6 @@ def _vllm_log_tail(max_lines: int = 60) -> str:
 
 
 def _stop_vllm_process() -> None:
-    global _vllm_process
     if _vllm_process is None or _vllm_process.poll() is not None:
         return
     _vllm_process.terminate()
