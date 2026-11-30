@@ -223,6 +223,7 @@ def _ensure_vllm_server(
     requested_revision: str,
     *,
     phase_callback: Callable[[str], None] | None = None,
+    enable_sleep_mode: bool = False,
 ) -> str:
     """Start one local vLLM server per Modal GPU container and smoke-test it."""
     global _vllm_process, _vllm_log_handle, _resolved_model_revision
@@ -256,10 +257,15 @@ def _ensure_vllm_server(
             max_num_seqs=int(os.getenv("MODAL_RESEARCH_MAX_NUM_SEQS", "8")),
             speculative_tokens=int(os.getenv("MODAL_RESEARCH_SPECULATIVE_TOKENS", "1")),
             gpu_memory_utilization=float(os.getenv("MODAL_RESEARCH_GPU_MEMORY_UTILIZATION", "0.88")),
+            enable_sleep_mode=enable_sleep_mode,
         )
         process_env = os.environ.copy()
         process_env["HF_HOME"] = "/root/.cache/huggingface"
         process_env["VLLM_NO_USAGE_STATS"] = "1"
+        if enable_sleep_mode:
+            # Required by vLLM 0.32.0 to expose local sleep/wake endpoints.
+            # This development endpoint is never exposed through the public API.
+            process_env["VLLM_SERVER_DEV_MODE"] = "1"
 
         _vllm_log_handle = VLLM_LOG_PATH.open("w", encoding="utf-8")
         logger.info(
@@ -611,6 +617,115 @@ def run_research_task(question: str, request_id: str) -> dict:
         if _cached_search_provider is not None:
             _cached_search_provider.set_on_search_started(None)
         flush_telemetry()
+
+
+
+def _vllm_sleep_for_snapshot() -> None:
+    response = httpx.post(f"{VLLM_SERVER_URL}/sleep?level=1", timeout=120.0)
+    response.raise_for_status()
+
+
+def _vllm_wake_after_snapshot() -> None:
+    response = httpx.post(f"{VLLM_SERVER_URL}/wake_up", timeout=120.0)
+    response.raise_for_status()
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:
+        if _vllm_is_healthy():
+            return
+        if _vllm_process is not None and _vllm_process.poll() is not None:
+            raise RuntimeError(f"vLLM exited after snapshot restore (exit_code={_vllm_process.returncode}).")
+        time.sleep(1)
+    raise TimeoutError("vLLM did not become healthy after GPU snapshot wake-up.")
+
+
+def _vllm_snapshot_warmup(model_id: str) -> None:
+    """Warm the same text-only endpoint before Modal captures CPU/GPU state."""
+    for _ in range(3):
+        response = httpx.post(
+            f"{VLLM_SERVER_URL}/v1/chat/completions",
+            json={
+                "model": model_id,
+                "messages": [{"role": "user", "content": "Reply with exactly SNAPSHOT_READY."}],
+                "temperature": 0.0,
+                "max_tokens": 12,
+                "chat_template_kwargs": {"enable_thinking": False},
+            },
+            timeout=120.0,
+        )
+        response.raise_for_status()
+        choices = response.json().get("choices") or []
+        answer = choices[0].get("message", {}).get("content") if choices else None
+        if not isinstance(answer, str) or not answer.strip():
+            raise RuntimeError("Snapshot warm-up returned an empty completion.")
+
+
+@app.cls(
+    name="qwen35-snapshot-smoke",
+    image=base_image,
+    gpu="L4",
+    cpu=8,
+    memory=32768,
+    timeout=900,
+    max_containers=1,
+    volumes={"/root/.cache/huggingface": hf_cache},
+    secrets=[runtime_secret],
+    enable_memory_snapshot=True,
+    experimental_options={"enable_gpu_snapshot": True},
+)
+class Qwen35SnapshotSmokeTest:
+    """Opt-in L4 GPU-snapshot proof of concept; production jobs still use run_research_task."""
+
+    @modal.enter(snap=True)
+    def prepare_snapshot(self) -> None:
+        model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
+        model_revision = os.getenv("MODAL_RESEARCH_MODEL_REVISION", "main")
+        _ensure_vllm_server(
+            model_id,
+            model_revision,
+            enable_sleep_mode=True,
+        )
+        _vllm_snapshot_warmup(model_id)
+        hf_cache.commit()
+        # vLLM level-1 sleep offloads weights to CPU and drops request KV cache.
+        # The later snap=False hook wakes the restored engine before inputs arrive.
+        _vllm_sleep_for_snapshot()
+        logger.info("Qwen3.5 vLLM engine is ready for a Modal CPU/GPU memory snapshot.")
+
+    @modal.enter(snap=False)
+    def wake_after_restore(self) -> None:
+        _vllm_wake_after_snapshot()
+        model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
+        _vllm_snapshot_warmup(model_id)
+        logger.info("Qwen3.5 vLLM engine woke successfully after Modal snapshot restore.")
+
+    @modal.method()
+    def run_smoke_test(self) -> dict[str, str]:
+        model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
+        response = httpx.post(
+            f"{VLLM_SERVER_URL}/v1/chat/completions",
+            json={
+                "model": model_id,
+                "messages": [{"role": "user", "content": "Reply with exactly SNAPSHOT_OK."}],
+                "temperature": 0.0,
+                "max_tokens": 12,
+                "chat_template_kwargs": {"enable_thinking": False},
+            },
+            timeout=90.0,
+        )
+        response.raise_for_status()
+        choices = response.json().get("choices") or []
+        answer = choices[0].get("message", {}).get("content") if choices else None
+        if not isinstance(answer, str) or not answer.strip():
+            raise RuntimeError("Snapshot-restored vLLM endpoint returned an empty completion.")
+        return {
+            "status": "ok",
+            "model": model_id,
+            "gpu": "L4",
+            "snapshot_restore": "passed",
+            "post_restore_inference": "passed",
+            "fast_boot": "disabled",
+            "eager_mode": "disabled",
+        }
 
 
 @app.function(
