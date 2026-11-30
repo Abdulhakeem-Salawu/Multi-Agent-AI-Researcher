@@ -295,6 +295,8 @@ def create_app() -> FastAPI:
                 "stage": stage,
                 "events": events,
                 "last_event_id": max((int(event.get("event_id") or 0) for event in events), default=0),
+                "timings": remote_job.get("timings") or {},
+                "worker_runtime": remote_job.get("worker_runtime") or {},
             }
 
         if remote_status == "failed":
@@ -349,6 +351,8 @@ def create_app() -> FastAPI:
                 "status": "completed",
                 "stage": "Research complete",
                 "events": events,
+                "timings": remote_job.get("timings") or {},
+                "worker_runtime": remote_job.get("worker_runtime") or {},
                 "report": report,
             }
         except (RuntimeError, ValueError) as exc:
