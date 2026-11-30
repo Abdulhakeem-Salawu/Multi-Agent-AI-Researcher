@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,7 +19,6 @@ from research_agent.dependencies import build_default_dependencies
 from research_agent.graph import build_research_graph
 from research_agent.modal_service import create_modal_research_api
 from research_core.llm import OpenAICompatibleChatModel
-from research_core.runtime_telemetry import bind_runtime_marker_callback
 from research_core.retrieval import (
     SentenceTransformerCrossEncoder,
     SentenceTransformerSemanticScorer,
@@ -217,15 +217,24 @@ def _stop_vllm_process() -> None:
         _vllm_process.wait(timeout=10)
 
 
-def _ensure_vllm_server(model_id: str, requested_revision: str) -> str:
+def _ensure_vllm_server(
+    model_id: str,
+    requested_revision: str,
+    *,
+    phase_callback: Callable[[str], None] | None = None,
+) -> str:
     """Start one local vLLM server per Modal GPU container and smoke-test it."""
     global _vllm_process, _vllm_log_handle, _resolved_model_revision
 
     with _vllm_lock:
         if _vllm_is_healthy():
+            if phase_callback is not None:
+                phase_callback("vllm_already_healthy")
             return _resolved_model_revision or requested_revision
 
         _stop_vllm_process()
+        if phase_callback is not None:
+            phase_callback("vllm_revision_lookup_started")
         from huggingface_hub import HfApi
 
         hf_token = os.getenv("HF_TOKEN")
@@ -264,6 +273,8 @@ def _ensure_vllm_server(model_id: str, requested_revision: str) -> str:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+        if phase_callback is not None:
+            phase_callback("vllm_process_started")
 
         startup_timeout = max(
             60,
@@ -285,6 +296,9 @@ def _ensure_vllm_server(model_id: str, requested_revision: str) -> str:
                 "Qwen3.5 vLLM did not become healthy "
                 f"(exit_code={process_code}). Last server log lines:\n{logs}"
             )
+
+        if phase_callback is not None:
+            phase_callback("vllm_health_ready")
 
         # A real completion verifies the chat template, model ID and MTP-enabled
         # engine startup before the research graph starts accepting model calls.
@@ -312,6 +326,8 @@ def _ensure_vllm_server(model_id: str, requested_revision: str) -> str:
                 f"Qwen3.5 vLLM smoke test failed ({type(exc).__name__}). Last server log lines:\n{logs}"
             ) from exc
 
+        if phase_callback is not None:
+            phase_callback("vllm_smoke_complete")
         _resolved_model_revision = resolved_revision
         hf_cache.commit()
         logger.info(
@@ -321,20 +337,31 @@ def _ensure_vllm_server(model_id: str, requested_revision: str) -> str:
         return resolved_revision
 
 
-def _get_research_graph():
+class _FirstCallTrackingSearchProvider:
+    """Record the first live search request once, even when researcher nodes run in parallel."""
+
+    def __init__(self, delegate, phase_callback: Callable[[str], None]) -> None:
+        self._delegate = delegate
+        self._phase_callback = phase_callback
+        self._lock = threading.Lock()
+        self._recorded = False
+
+    def search(self, query: str, max_results: int = 8):
+        with self._lock:
+            should_record = not self._recorded
+            self._recorded = True
+        if should_record:
+            self._phase_callback("first_tavily_call")
+        return self._delegate.search(query, max_results=max_results)
+
+
+def _get_research_graph(phase_callback: Callable[[str], None] | None = None):
     global _cached_graph, _resolved_model_revision
     if _cached_graph is None:
         model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
         model_revision = os.getenv("MODAL_RESEARCH_MODEL_REVISION", "main")
         # Construct dependencies and start CPU encoder downloads/loading first,
         # allowing this work to overlap the L4/vLLM startup sequence.
-        dependencies = build_default_dependencies(
-            llm=None,
-            llm_model=model_id,
-            store_results=False,
-        )
-        retrieval_future = _start_retrieval_models(dependencies)
-        _resolved_model_revision = _ensure_vllm_server(model_id, model_revision)
         chat_model = OpenAICompatibleChatModel(
             base_url=f"{VLLM_SERVER_URL}/v1",
             model=model_id,
@@ -342,8 +369,23 @@ def _get_research_graph():
             max_tokens=int(os.getenv("MODAL_RESEARCH_MAX_NEW_TOKENS", "4096")),
             extra_body={"chat_template_kwargs": {"enable_thinking": False}},
         )
-        dependencies.llm = chat_model
-        dependencies.llm_model = model_id
+        dependencies = build_default_dependencies(
+            llm=chat_model,
+            llm_model=model_id,
+            store_results=False,
+        )
+        if phase_callback is not None:
+            phase_callback("retrieval_models_loading_started")
+        retrieval_future = _start_retrieval_models(dependencies)
+        dependencies.search_provider = _FirstCallTrackingSearchProvider(
+            dependencies.search_provider,
+            phase_callback or (lambda _phase: None),
+        )
+        _resolved_model_revision = _ensure_vllm_server(
+            model_id,
+            model_revision,
+            phase_callback=phase_callback,
+        )
         semantic_scorer = None
         reranker = None
         if retrieval_future is not None:
@@ -356,8 +398,12 @@ def _get_research_graph():
                 )
         dependencies.semantic_scorer = semantic_scorer
         dependencies.reranker = reranker
+        if phase_callback is not None and retrieval_future is not None:
+            phase_callback("retrieval_models_ready")
         hf_cache.commit()
         _cached_graph = build_research_graph(dependencies)
+        if phase_callback is not None:
+            phase_callback("graph_ready")
     return _cached_graph
 
 
@@ -407,35 +453,64 @@ def run_research_task(question: str, request_id: str) -> dict:
     report_payload = None
     try:
         worker_started = time.perf_counter()
-        timing_state = {"worker_started": worker_started, "first_tavily_call": None}
+        worker_started_at = datetime.now(timezone.utc)
+        phase_lock = threading.Lock()
+
         def mark_phase(phase: str) -> None:
             elapsed = round(time.perf_counter() - worker_started, 3)
-            if phase == "first_tavily_call":
-                timing_state[phase] = elapsed
-                timings = dict(progress_store.get(request_id, {}).get("timings") or {})
-                timings.setdefault(phase, elapsed)
+            timestamp = datetime.now(timezone.utc).isoformat()
+            with phase_lock:
                 current = dict(progress_store.get(request_id, {}) or {})
+                timings = dict(current.get("timings") or {})
+                if phase in timings:
+                    return
+                timings[phase] = elapsed
+                phase_timestamps = dict(current.get("phase_timestamps") or {})
+                phase_timestamps[phase] = timestamp
                 current["timings"] = timings
+                current["phase_timestamps"] = phase_timestamps
+
+                if phase == "worker_started":
+                    api_created_at = current.get("api_job_created_at")
+                    if api_created_at:
+                        try:
+                            created = datetime.fromisoformat(api_created_at.replace("Z", "+00:00"))
+                            timings["queue_to_worker_seconds"] = round(
+                                (worker_started_at - created).total_seconds(), 3
+                            )
+                            current["timings"] = timings
+                        except (TypeError, ValueError):
+                            logger.warning("Could not parse API job creation timestamp for %s", request_id)
                 progress_store[request_id] = current
-                _record_progress(progress_store, request_id, stage="First live web search", new_events=[
-                    {"type":"first_search_started","title":"First web search started","message":f"First Tavily request began {elapsed:.1f}s after the worker started.","created_at":datetime.now(timezone.utc).isoformat(),"elapsed_seconds":elapsed}
-                ])
-                return
-            current = dict(progress_store.get(request_id, {}) or {})
-            timings = dict(current.get("timings") or {})
-            timings[phase] = elapsed
-            current["timings"] = timings
-            progress_store[request_id] = current
+
+            if phase == "first_tavily_call":
+                _record_progress(
+                    progress_store,
+                    request_id,
+                    stage="First live web search",
+                    new_events=[{
+                        "type": "first_search_started",
+                        "title": "First web search started",
+                        "message": f"First Tavily request began {elapsed:.1f}s after the GPU worker started.",
+                        "created_at": timestamp,
+                        "elapsed_seconds": elapsed,
+                    }],
+                )
+
         mark_phase("worker_started")
         _record_progress(
             progress_store,
             request_id,
             status="running",
             stage="Initialising the research workflow",
-            new_events=[{"type":"worker_started","title":"Research worker started","message":"The GPU worker has started preparing the research workflow.","created_at":datetime.now(timezone.utc).isoformat()}],
+            new_events=[{
+                "type": "worker_started",
+                "title": "Research worker started",
+                "message": "The GPU worker has started preparing the research workflow.",
+                "created_at": worker_started_at.isoformat(),
+            }],
         )
-        graph = _get_research_graph()
-        mark_phase("graph_ready")
+        graph = _get_research_graph(phase_callback=mark_phase)
         with track_research_run("modal_worker"), observation(
             "research.run",
             metadata={
@@ -449,25 +524,21 @@ def run_research_task(question: str, request_id: str) -> dict:
                 "research.text_only": True,
             },
         ) as span:
-            with bind_runtime_marker_callback(mark_phase):
-                updates = graph.stream(
-                    {"question": question},
-                    config={"configurable": {"thread_id": request_id}},
-                    stream_mode="updates",
-                )
-                for update in updates:
+            for update in graph.stream(
+                {"question": question},
+                config={"configurable": {"thread_id": request_id}},
+                stream_mode="updates",
+            ):
                 for node_name, node_update in update.items():
                     stage = _STAGE_LABELS.get(node_name, f"Running {node_name}")
                     activity = graph_activity_events(node_name, node_update)
                     if not activity:
-                        activity = [
-                            {
-                                "type": "stage_update",
-                                "title": stage,
-                                "message": stage + ".",
-                                "created_at": datetime.now(timezone.utc).isoformat(),
-                            }
-                        ]
+                        activity = [{
+                            "type": "stage_update",
+                            "title": stage,
+                            "message": stage + ".",
+                            "created_at": datetime.now(timezone.utc).isoformat(),
+                        }]
                     _record_progress(
                         progress_store,
                         request_id,
