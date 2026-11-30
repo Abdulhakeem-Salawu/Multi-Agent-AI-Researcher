@@ -205,7 +205,7 @@ def _ensure_vllm_server(model_id: str, requested_revision: str) -> str:
             revision=resolved_revision,
             max_model_len=int(os.getenv("MODAL_RESEARCH_MAX_MODEL_LEN", "32768")),
             max_num_seqs=int(os.getenv("MODAL_RESEARCH_MAX_NUM_SEQS", "8")),
-            speculative_tokens=int(os.getenv("MODAL_RESEARCH_SPECULATIVE_TOKENS", "2")),
+            speculative_tokens=int(os.getenv("MODAL_RESEARCH_SPECULATIVE_TOKENS", "1")),
             gpu_memory_utilization=float(os.getenv("MODAL_RESEARCH_GPU_MEMORY_UTILIZATION", "0.88")),
         )
         process_env = os.environ.copy()
@@ -373,7 +373,7 @@ def run_research_task(question: str, request_id: str) -> dict:
                 "research.model_revision": _resolved_model_revision or "unresolved",
                 "research.serving_engine": "vllm",
                 "research.quantization": "awq-int4",
-                "research.speculative_decoding": "qwen3_next_mtp",
+                "research.speculative_decoding": "mtp",
                 "research.text_only": True,
             },
         ) as span:

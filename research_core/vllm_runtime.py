@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-
-
 DEFAULT_QWEN35_AWQ_MODEL = "axteam/Qwen3.5-4B-AWQ-4bit"
 
 

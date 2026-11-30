@@ -82,7 +82,7 @@ Configure these values in the deployment shell or project `.env` file before dep
 - `HF_TOKEN` if Hugging Face requires authentication for the selected model.
 - `MODAL_RESEARCH_MODEL_ID=axteam/Qwen3.5-4B-AWQ-4bit` (the default AWQ INT4 checkpoint).
 - `MODAL_RESEARCH_MODEL_REVISION=main` (resolved to an immutable Hugging Face commit before launch).
-- Optional serving limits: `MODAL_RESEARCH_MAX_MODEL_LEN=32768`, `MODAL_RESEARCH_MAX_NUM_SEQS=8`, `MODAL_RESEARCH_GPU_MEMORY_UTILIZATION=0.88`, `MODAL_RESEARCH_SPECULATIVE_TOKENS=2`, `MODAL_RESEARCH_MAX_NEW_TOKENS=4096`.
+- Optional serving limits: `MODAL_RESEARCH_MAX_MODEL_LEN=32768`, `MODAL_RESEARCH_MAX_NUM_SEQS=8`, `MODAL_RESEARCH_GPU_MEMORY_UTILIZATION=0.88`, `MODAL_RESEARCH_SPECULATIVE_TOKENS=1`, `MODAL_RESEARCH_MAX_NEW_TOKENS=4096`.
 - Langfuse keys and URL, `LANGFUSE_TRACE_CONTENT=true`, and OTLP exporter settings when observability is enabled.
 
 Deploy:
