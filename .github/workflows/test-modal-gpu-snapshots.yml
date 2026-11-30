@@ -2,6 +2,10 @@ name: Test Modal GPU snapshot cold starts
 
 on:
   workflow_dispatch:
+  push:
+    branches: ["feature/langgraph-foundation"]
+    paths:
+      - "deployment/run_modal_snapshot_smoke.py"
 
 permissions:
   contents: read
