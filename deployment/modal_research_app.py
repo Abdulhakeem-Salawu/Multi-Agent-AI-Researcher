@@ -856,7 +856,9 @@ class SnapshotEnabledResearchWorker:
         # The retrieval future is complete now. Stop its idle thread before Modal
         # captures process memory; the loaded encoder objects remain in the graph.
         _retrieval_models_executor.shutdown(wait=True)
-        self.snapshot_prepare_warmup_seconds = _vllm_snapshot_warmup(self.snapshot_model_id)
+        # _ensure_vllm_server already ran one real completion smoke test.
+        # Avoid a second completion before the GPU snapshot is captured.
+        self.snapshot_prepare_warmup_seconds = 0.0
         hf_cache.commit()
         self.snapshot_prepare_seconds = round(time.perf_counter() - started, 3)
         self.snapshot_prepared_at = datetime.now(timezone.utc).isoformat()
@@ -963,12 +965,10 @@ class Qwen35SnapshotSmokeTest:
         _ensure_vllm_server(
             model_id,
             model_revision,
-            enable_sleep_mode=True,
+            enable_sleep_mode=False,
         )
-        _vllm_snapshot_warmup(model_id)
         hf_cache.commit()
-        # vLLM level-1 sleep offloads weights to CPU and drops request KV cache.
-        # The later snap=False hook wakes the restored engine before inputs arrive.
+        # Keep the warmed vLLM model resident in VRAM for GPU memory snapshotting.
         logger.info(
             "Qwen3.5 vLLM engine is ready and remains GPU-resident for Modal GPU memory snapshot."
         )
