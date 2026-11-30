@@ -135,6 +135,8 @@ def create_modal_research_api(
                 "stage": stage or latest.get("stage") or "Research is running on the GPU",
                 "events": latest.get("events") or [],
                 "last_event_id": latest.get("last_event_id", 0),
+                "timings": latest.get("timings") or {},
+                "worker_runtime": latest.get("worker_runtime") or {},
             }
             if error:
                 payload["error"] = error
@@ -252,6 +254,8 @@ def create_modal_research_api(
             "stage": "Research complete",
             "events": completed_events[-100:],
             "last_event_id": max((int(item.get("event_id") or 0) for item in completed_events), default=0),
+            "timings": progress.get("timings") or {},
+            "worker_runtime": progress.get("worker_runtime") or {},
             "report": report.model_dump(mode="json"),
         }
 
