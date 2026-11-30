@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import builtins
 import json
 import time
 
@@ -41,7 +42,7 @@ def main() -> None:
             try:
                 call.cancel(terminate_containers=True)
                 emit("snapshot_probe_cancel_requested", function_call_id=call_id)
-            except Exception as exc:  # Best effort: preserve the original timeout.
+            except modal.exception.Error as exc:  # Preserve the timeout while reporting Modal cancellation failures.
                 emit(
                     "snapshot_probe_cancel_error",
                     error_type=type(exc).__name__,
@@ -53,7 +54,7 @@ def main() -> None:
 
         try:
             result = call.get(timeout=0)
-        except modal.exception.TimeoutError:
+        except (builtins.TimeoutError, modal.exception.TimeoutError):
             now = time.monotonic()
             if now >= next_heartbeat:
                 emit(
