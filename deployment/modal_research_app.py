@@ -110,18 +110,22 @@ base_image = (
         "HF_HOME": "/root/.cache/huggingface",
         "VLLM_NO_USAGE_STATS": "1",
     })
-    .add_local_file("deployment/vllm-constraints.txt", "/root/vllm-constraints.txt")
-    .pip_install(
-        "modal>=1.6.4,<2.0.0",
-        "langgraph>=1.2.24,<2.0.0",
-        "python-dotenv>=1.0",
-        "prometheus-client>=0.21",
-        "opentelemetry-api>=1.27",
-        "opentelemetry-sdk>=1.27",
-        "opentelemetry-exporter-otlp-proto-http>=1.27",
-        "langfuse>=5.0,<6",
-        "sentence-transformers>=3.0,<6.0",
-        constraints="/root/vllm-constraints.txt",
+    .add_local_file(
+        "deployment/vllm-constraints.txt",
+        "/root/vllm-constraints.txt",
+        copy=True,
+    )
+    .run_commands(
+        "uv pip install --system --constraint /root/vllm-constraints.txt "
+        "'modal>=1.6.4,<2.0.0' "
+        "'langgraph>=1.2.24,<2.0.0' "
+        "'python-dotenv>=1.0' "
+        "'prometheus-client>=0.21' "
+        "'opentelemetry-api>=1.27' "
+        "'opentelemetry-sdk>=1.27' "
+        "'opentelemetry-exporter-otlp-proto-http>=1.27' "
+        "'langfuse>=5.0,<6' "
+        "'sentence-transformers>=3.0,<6.0'"
     )
     .add_local_python_source(
         "research_agent",
