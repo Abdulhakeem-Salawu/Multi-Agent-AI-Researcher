@@ -5,6 +5,7 @@ import os
 import subprocess
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -667,6 +668,7 @@ def _vllm_snapshot_warmup(model_id: str) -> None:
     timeout=900,
     max_containers=1,
     scaledown_window=5,
+    single_use_containers=True,
     volumes={"/root/.cache/huggingface": hf_cache},
     secrets=[runtime_secret],
     enable_memory_snapshot=True,
@@ -677,6 +679,9 @@ class Qwen35SnapshotSmokeTest:
 
     @modal.enter(snap=True)
     def prepare_snapshot(self) -> None:
+        # This UUID is captured inside the CPU/GPU memory snapshot. Every
+        # restored container must report the same generation ID.
+        self.snapshot_generation_id = uuid.uuid4().hex
         model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
         model_revision = os.getenv("MODAL_RESEARCH_MODEL_REVISION", "main")
         _ensure_vllm_server(
@@ -693,13 +698,21 @@ class Qwen35SnapshotSmokeTest:
 
     @modal.enter(snap=False)
     def wake_after_restore(self) -> None:
+        wake_started = time.perf_counter()
+        self.container_instance_id = uuid.uuid4().hex
         _vllm_wake_after_snapshot()
         model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
         _vllm_snapshot_warmup(model_id)
-        logger.info("Qwen3.5 vLLM engine woke successfully after Modal snapshot restore.")
+        self.snapshot_wake_seconds = round(time.perf_counter() - wake_started, 3)
+        logger.info(
+            "Qwen3.5 snapshot restored: generation=%s container=%s wake_seconds=%.3f",
+            self.snapshot_generation_id,
+            self.container_instance_id,
+            self.snapshot_wake_seconds,
+        )
 
     @modal.method()
-    def run_smoke_test(self) -> dict[str, str]:
+    def run_smoke_test(self) -> dict[str, str | float]:
         model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
         response = httpx.post(
             f"{VLLM_SERVER_URL}/v1/chat/completions",
@@ -721,6 +734,9 @@ class Qwen35SnapshotSmokeTest:
             "status": "ok",
             "model": model_id,
             "gpu": "L4",
+            "snapshot_generation_id": self.snapshot_generation_id,
+            "container_instance_id": self.container_instance_id,
+            "snapshot_wake_seconds": self.snapshot_wake_seconds,
             "snapshot_restore": "passed",
             "post_restore_inference": "passed",
             "fast_boot": "disabled",
