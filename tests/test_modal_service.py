@@ -77,6 +77,7 @@ def test_modal_research_api_starts_and_polls_a_durable_function_call():
     assert started.json()["status"] == "queued"
     assert worker.calls[0][0] == "How does evidence verification work?"
     assert progress_store["fc-test-call-123"]["request_id"] == "gcp-run-12345678"
+    assert progress_store["gcp-run-12345678"]["api_job_created_at"]
 
     completed = client.get("/v1/research/jobs/fc-test-call-123")
 
