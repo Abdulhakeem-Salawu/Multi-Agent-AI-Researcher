@@ -6,6 +6,7 @@ on:
     branches: ["feature/langgraph-foundation"]
     paths:
       - "deployment/modal_research_app.py"
+      - "deployment/vllm-constraints.txt"
       - "research_agent/**"
       - "research_core/**"
       - "research_observability/**"
