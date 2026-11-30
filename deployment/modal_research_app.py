@@ -243,6 +243,8 @@ def _ensure_vllm_server(
             revision=requested_revision,
         )
         resolved_revision = getattr(model_info, "sha", None)
+        if phase_callback is not None:
+            phase_callback("vllm_revision_resolved")
         if not isinstance(resolved_revision, str) or not resolved_revision:
             raise RuntimeError(f"Could not resolve an immutable Hugging Face revision for {model_id}.")
 
