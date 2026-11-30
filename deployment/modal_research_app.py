@@ -120,7 +120,9 @@ base_image = (
         "opentelemetry-exporter-otlp-proto-http>=1.27",
         "langfuse>=5.0,<6",
         "sentence-transformers>=3.0,<6.0",
+        constraints="/root/vllm-constraints.txt",
     )
+    .add_local_file("deployment/vllm-constraints.txt", "/root/vllm-constraints.txt")
     .add_local_python_source(
         "research_agent",
         "research_core",
@@ -376,7 +378,7 @@ def run_research_task(question: str, request_id: str) -> dict:
                 "research.model_revision": _resolved_model_revision or "unresolved",
                 "research.serving_engine": "vllm",
                 "research.quantization": "awq-int4",
-                "research.speculative_decoding": "mtp",
+                "research.speculative_decoding": "qwen3_5_mtp",
                 "research.text_only": True,
             },
         ) as span:
