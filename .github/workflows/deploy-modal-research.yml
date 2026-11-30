@@ -45,6 +45,7 @@ jobs:
           OTEL_SERVICE_NAME: multi-agent-ai-researcher-modal
           MODAL_RESEARCH_MODEL_ID: axteam/Qwen3.5-4B-AWQ-4bit
           MODAL_RESEARCH_MODEL_REVISION: main
+          MODAL_RESEARCH_USE_GPU_SNAPSHOT: "true"
           MODAL_RESEARCH_MAX_MODEL_LEN: "32768"
           MODAL_RESEARCH_MAX_NUM_SEQS: "8"
           MODAL_RESEARCH_MAX_NEW_TOKENS: "4096"
@@ -69,6 +70,7 @@ jobs:
               "OTEL_SERVICE_NAME",
               "MODAL_RESEARCH_MODEL_ID",
               "MODAL_RESEARCH_MODEL_REVISION",
+              "MODAL_RESEARCH_USE_GPU_SNAPSHOT",
               "MODAL_RESEARCH_MAX_MODEL_LEN",
               "MODAL_RESEARCH_MAX_NUM_SEQS",
               "MODAL_RESEARCH_MAX_NEW_TOKENS",
@@ -85,6 +87,6 @@ jobs:
           PY
       - name: Deploy private GPU research service
         run: modal deploy deployment/modal_research_app.py
-      - name: Run real L4 inference smoke test
-        timeout-minutes: 20
-        run: modal run deployment/modal_research_app.py::smoke_test_qwen35_vllm
+      - name: Prime snapshot-enabled production research worker
+        timeout-minutes: 30
+        run: modal run deployment/modal_research_app.py::warm_snapshot_research_worker

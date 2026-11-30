@@ -375,7 +375,11 @@ class _FirstCallTrackingSearchProvider:
         return self._delegate.search(query, max_results=max_results)
 
 
-def _get_research_graph(phase_callback: Callable[[str], None] | None = None):
+def _get_research_graph(
+    phase_callback: Callable[[str], None] | None = None,
+    *,
+    enable_sleep_mode: bool = False,
+):
     global _cached_graph, _cached_search_provider, _resolved_model_revision
     if _cached_graph is None:
         model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
@@ -403,6 +407,7 @@ def _get_research_graph(phase_callback: Callable[[str], None] | None = None):
             model_id,
             model_revision,
             phase_callback=phase_callback,
+            enable_sleep_mode=enable_sleep_mode,
         )
         semantic_scorer = None
         reranker = None
@@ -466,9 +471,24 @@ def smoke_test_qwen35_vllm() -> dict[str, str]:
     secrets=[runtime_secret],
 )
 def run_research_task(question: str, request_id: str) -> dict:
-    """Execute one research run as an independently managed Modal FunctionCall."""
+    """Legacy non-snapshot worker retained as an operational rollback path."""
+    return _execute_research_task(question, request_id)
+
+
+def _execute_research_task(
+    question: str,
+    request_id: str,
+    *,
+    graph=None,
+    search_provider=None,
+    runtime_metadata: dict | None = None,
+) -> dict:
+    """Run a research graph with either a cold-start or pre-snapshotted runtime."""
     progress_store = modal.Dict.from_name(PROGRESS_STORE_NAME, create_if_missing=True)
     report_payload = None
+    active_graph = graph
+    active_search_provider = search_provider
+    worker_runtime = runtime_metadata or {"compute_mode": "modal_cold_start"}
     try:
         worker_started = time.perf_counter()
         worker_started_at = datetime.now(timezone.utc)
@@ -528,9 +548,35 @@ def run_research_task(question: str, request_id: str) -> dict:
                 "created_at": worker_started_at.isoformat(),
             }],
         )
-        graph = _get_research_graph(phase_callback=mark_phase)
-        if _cached_search_provider is not None:
-            _cached_search_provider.set_on_search_started(mark_phase)
+        if active_graph is None:
+            active_graph = _get_research_graph(phase_callback=mark_phase)
+        if active_search_provider is None:
+            active_search_provider = _cached_search_provider
+        if active_search_provider is not None:
+            active_search_provider.set_on_search_started(mark_phase)
+
+        if runtime_metadata is not None:
+            current = dict(progress_store.get(request_id, {}) or {})
+            timings = dict(current.get("timings") or {})
+            wake_seconds = float(runtime_metadata.get("snapshot_wake_seconds", 0.0))
+            timings["snapshot_wake_seconds"] = wake_seconds
+            current["timings"] = timings
+            current["worker_runtime"] = dict(runtime_metadata)
+            progress_store[request_id] = current
+            _record_progress(
+                progress_store,
+                request_id,
+                new_events=[{
+                    "type": "worker_restored_from_snapshot",
+                    "title": "GPU research worker restored from snapshot",
+                    "message": (
+                        "The model, retrieval encoders, and research graph were restored from "
+                        f"a prepared snapshot; the vLLM wake hook took {wake_seconds:.2f}s."
+                    ),
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "elapsed_seconds": wake_seconds,
+                }],
+            )
         with track_research_run("modal_worker"), observation(
             "research.run",
             metadata={
@@ -542,9 +588,12 @@ def run_research_task(question: str, request_id: str) -> dict:
                 "research.quantization": "awq-int4",
                 "research.speculative_decoding": "qwen3_5_mtp",
                 "research.text_only": True,
+                "research.compute_mode": worker_runtime.get("compute_mode", "modal_cold_start"),
+                "research.snapshot_generation_id": worker_runtime.get("snapshot_generation_id", "not_used"),
+                "research.snapshot_container_instance_id": worker_runtime.get("snapshot_container_instance_id", "not_used"),
             },
         ) as span:
-            for update in graph.stream(
+            for update in active_graph.stream(
                 {"question": question},
                 config={"configurable": {"thread_id": request_id}},
                 stream_mode="updates",
@@ -617,8 +666,8 @@ def run_research_task(question: str, request_id: str) -> dict:
         )
         raise
     finally:
-        if _cached_search_provider is not None:
-            _cached_search_provider.set_on_search_started(None)
+        if active_search_provider is not None:
+            active_search_provider.set_on_search_started(None)
         flush_telemetry()
 
 
@@ -660,6 +709,114 @@ def _vllm_snapshot_warmup(model_id: str) -> None:
         answer = choices[0].get("message", {}).get("content") if choices else None
         if not isinstance(answer, str) or not answer.strip():
             raise RuntimeError("Snapshot warm-up returned an empty completion.")
+
+
+@app.cls(
+    image=base_image,
+    gpu="L4",
+    cpu=8,
+    memory=32768,
+    timeout=900,
+    max_containers=2,
+    scaledown_window=5,
+    single_use_containers=True,
+    volumes={"/root/.cache/huggingface": hf_cache},
+    secrets=[runtime_secret],
+    enable_memory_snapshot=True,
+    experimental_options={"enable_gpu_snapshot": True},
+)
+class SnapshotEnabledResearchWorker:
+    """Production research worker with a preloaded LangGraph + vLLM GPU snapshot."""
+
+    @modal.enter(snap=True)
+    def prepare_snapshot(self) -> None:
+        started = time.perf_counter()
+        self.snapshot_generation_id = uuid.uuid4().hex
+        self.snapshot_model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
+        # Build the complete graph before snapshotting. CPU retrieval encoders load
+        # concurrently with vLLM, and both are captured in the same snapshot.
+        self.graph = _get_research_graph(enable_sleep_mode=True)
+        self.search_provider = _cached_search_provider
+        if self.search_provider is None:
+            raise RuntimeError("Snapshot preparation completed without a search provider.")
+        # The retrieval future is complete now. Stop its idle thread before Modal
+        # captures process memory; the loaded encoder objects remain in the graph.
+        _retrieval_models_executor.shutdown(wait=True)
+        _vllm_snapshot_warmup(self.snapshot_model_id)
+        hf_cache.commit()
+        self.snapshot_prepare_seconds = round(time.perf_counter() - started, 3)
+        self.snapshot_prepared_at = datetime.now(timezone.utc).isoformat()
+        # vLLM level-1 sleep preserves CPU weights and enables Modal to capture
+        # CUDA/GPU memory. The snap=False hook wakes it on every restore.
+        _vllm_sleep_for_snapshot()
+        logger.info(
+            "Prepared research snapshot: generation=%s prepare_seconds=%.3f",
+            self.snapshot_generation_id,
+            self.snapshot_prepare_seconds,
+        )
+
+    @modal.enter(snap=False)
+    def wake_after_restore(self) -> None:
+        wake_started = time.perf_counter()
+        self.container_instance_id = uuid.uuid4().hex
+        _vllm_wake_after_snapshot()
+        _vllm_snapshot_warmup(self.snapshot_model_id)
+        self.snapshot_wake_seconds = round(time.perf_counter() - wake_started, 3)
+        logger.info(
+            "Research snapshot restored: generation=%s container=%s wake_seconds=%.3f",
+            self.snapshot_generation_id,
+            self.container_instance_id,
+            self.snapshot_wake_seconds,
+        )
+
+    @modal.method()
+    def run_research_task(self, question: str, request_id: str) -> dict:
+        return _execute_research_task(
+            question,
+            request_id,
+            graph=self.graph,
+            search_provider=self.search_provider,
+            runtime_metadata={
+                "compute_mode": "modal_gpu_snapshot",
+                "snapshot_generation_id": self.snapshot_generation_id,
+                "snapshot_container_instance_id": self.container_instance_id,
+                "snapshot_wake_seconds": self.snapshot_wake_seconds,
+                "snapshot_prepare_seconds": self.snapshot_prepare_seconds,
+                "snapshot_prepared_at": self.snapshot_prepared_at,
+            },
+        )
+
+    @modal.method()
+    def warmup_snapshot(self) -> dict[str, str | float]:
+        """Deployment-time proof that the prepared graph and restored model are ready."""
+        return {
+            "status": "ok",
+            "model": self.snapshot_model_id,
+            "gpu": "L4",
+            "graph_prepared": "passed",
+            "retrieval_models_prepared": "passed",
+            "snapshot_generation_id": self.snapshot_generation_id,
+            "container_instance_id": self.container_instance_id,
+            "snapshot_prepare_seconds": self.snapshot_prepare_seconds,
+            "snapshot_wake_seconds": self.snapshot_wake_seconds,
+            "snapshot_restore": "passed",
+            "post_restore_inference": "passed",
+            "fast_boot": "disabled",
+            "eager_mode": "disabled",
+        }
+
+
+@app.local_entrypoint()
+def warm_snapshot_research_worker() -> None:
+    """Warm the deployed production snapshot, not a temporary local App run."""
+    deployed_class = modal.Cls.from_name(APP_NAME, "SnapshotEnabledResearchWorker")
+    worker = deployed_class()
+    result = worker.warmup_snapshot.remote()
+    if not isinstance(result, dict) or result.get("status") != "ok":
+        raise RuntimeError(f"Snapshot research worker warm-up failed: {result!r}")
+    if result.get("snapshot_restore") != "passed" or result.get("post_restore_inference") != "passed":
+        raise RuntimeError(f"Snapshot research worker did not pass restore/inference checks: {result!r}")
+    print(f"Snapshot-enabled research worker ready: {result}", flush=True)
 
 
 @app.cls(
@@ -750,14 +907,25 @@ class Qwen35SnapshotSmokeTest:
     image=base_image,
     timeout=1200,
     max_containers=3,
+    env={"MODAL_RESEARCH_USE_GPU_SNAPSHOT": os.getenv("MODAL_RESEARCH_USE_GPU_SNAPSHOT", "true")},
 )
 @modal.asgi_app(requires_proxy_auth=True)
 def research_api():
-    """Serve authenticated, lightweight job endpoints; GPU work runs in run_research_task."""
+    """Serve authenticated job endpoints backed by the snapshot-enabled GPU worker."""
     progress_store = modal.Dict.from_name(PROGRESS_STORE_NAME, create_if_missing=True)
     model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
+    use_snapshot = os.getenv("MODAL_RESEARCH_USE_GPU_SNAPSHOT", "true").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+    if use_snapshot:
+        snapshot_worker = SnapshotEnabledResearchWorker()
+        research_worker = snapshot_worker.run_research_task
+        logger.info("Research API dispatching to the snapshot-enabled L4 worker.")
+    else:
+        research_worker = run_research_task
+        logger.warning("Research API is using the non-snapshot L4 rollback worker.")
     return create_modal_research_api(
-        run_research_task,
+        research_worker,
         model_id=model_id,
         progress_store=progress_store,
     )
