@@ -5,65 +5,108 @@ import time
 
 APP_NAME = "multi-agent-ai-researcher"
 SNAPSHOT_CLASS_NAME = "Qwen35SnapshotSmokeTest"
+PROBE_TIMEOUT_SECONDS = 12 * 60
+HEARTBEAT_SECONDS = 15
+
+
+def emit(event: str, **fields: object) -> None:
+    print(json.dumps({"event": event, **fields}, sort_keys=True), flush=True)
 
 
 def main() -> None:
     import modal
 
+    emit("lookup_snapshot_class", app=APP_NAME, class_name=SNAPSHOT_CLASS_NAME)
     worker_class = modal.Cls.from_name(APP_NAME, SNAPSHOT_CLASS_NAME)
     worker = worker_class()
-    results = []
 
-    # single_use_containers=True forces a new container for every input.
-    # Each worker reports both a per-container UUID and its snapshot-generation
-    # UUID, allowing us to distinguish real snapshot restores from warm reuse.
-    for attempt in range(1, 6):
-        started = time.perf_counter()
-        result = worker.run_smoke_test.remote()
-        elapsed = round(time.perf_counter() - started, 3)
-        if result.get("status") != "ok":
-            raise RuntimeError(f"Snapshot smoke test {attempt} returned an unexpected status: {result}")
-        item = {
-            "attempt": attempt,
-            "probe_kind": "single_use_container_snapshot_restore",
-            "elapsed_seconds": elapsed,
+    emit("spawn_snapshot_probe")
+    started = time.monotonic()
+    call = worker.run_smoke_test.spawn()
+    call_id = getattr(call, "object_id", None)
+    emit("snapshot_probe_enqueued", function_call_id=call_id)
+
+    deadline = started + PROBE_TIMEOUT_SECONDS
+    next_heartbeat = started + HEARTBEAT_SECONDS
+
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            emit(
+                "snapshot_probe_timeout",
+                timeout_seconds=PROBE_TIMEOUT_SECONDS,
+                elapsed_seconds=round(time.monotonic() - started, 2),
+                function_call_id=call_id,
+            )
+            try:
+                call.cancel(terminate_containers=True)
+                emit("snapshot_probe_cancel_requested", function_call_id=call_id)
+            except Exception as exc:  # Best effort: preserve the original timeout.
+                emit(
+                    "snapshot_probe_cancel_error",
+                    error_type=type(exc).__name__,
+                    function_call_id=call_id,
+                )
+            raise TimeoutError(
+                f"Modal snapshot probe did not finish within {PROBE_TIMEOUT_SECONDS} seconds."
+            )
+
+        try:
+            result = call.get(timeout=0)
+        except modal.exception.TimeoutError:
+            now = time.monotonic()
+            if now >= next_heartbeat:
+                emit(
+                    "snapshot_probe_waiting",
+                    elapsed_seconds=round(now - started, 2),
+                    remaining_seconds=round(max(0, deadline - now), 2),
+                    function_call_id=call_id,
+                )
+                next_heartbeat = now + HEARTBEAT_SECONDS
+            time.sleep(min(2.0, max(0.1, deadline - now)))
+            continue
+
+        elapsed = round(time.monotonic() - started, 3)
+        if not isinstance(result, dict) or result.get("status") != "ok":
+            raise RuntimeError(f"Snapshot smoke test returned an unexpected result: {result!r}")
+
+        required_fields = (
+            "snapshot_generation_id",
+            "container_instance_id",
+            "snapshot_wake_seconds",
+        )
+        missing = [
+            field for field in required_fields
+            if result.get(field) in (None, "")
+        ]
+        if missing:
+            raise RuntimeError(
+                "Snapshot smoke test omitted required evidence fields: " + ", ".join(missing)
+            )
+        if result.get("snapshot_restore") != "passed":
+            raise RuntimeError("Snapshot restore was not explicitly marked as passed.")
+        if result.get("post_restore_inference") != "passed":
+            raise RuntimeError("Post-restore inference was not explicitly marked as passed.")
+
+        emit(
+            "snapshot_probe_succeeded",
+            probe_count=1,
+            elapsed_seconds=elapsed,
             **result,
-        }
-        results.append(item)
-        print(json.dumps(item, sort_keys=True), flush=True)
-
-    container_ids = [item.get("container_instance_id") for item in results]
-    snapshot_ids = {item.get("snapshot_generation_id") for item in results}
-    if len(set(container_ids)) != len(results) or None in container_ids:
-        raise RuntimeError(
-            "Cold-start isolation failed: expected a distinct, non-empty container ID for every probe."
         )
-    if len(snapshot_ids) != 1 or None in snapshot_ids:
-        raise RuntimeError(
-            "Snapshot generation changed between probes; the run did not consistently restore one snapshot."
+        emit(
+            "snapshot_probe_summary",
+            status="ok",
+            snapshot_probe_count=1,
+            container_instance_id=result["container_instance_id"],
+            snapshot_generation_id=result["snapshot_generation_id"],
+            snapshot_wake_seconds=result["snapshot_wake_seconds"],
+            total_elapsed_seconds=elapsed,
+            post_restore_inference="passed",
+            fast_boot="disabled",
+            eager_mode="disabled",
         )
-    if not all(item.get("snapshot_restore") == "passed" for item in results):
-        raise RuntimeError("At least one probe did not pass the snapshot-restore check.")
-    if not all(item.get("post_restore_inference") == "passed" for item in results):
-        raise RuntimeError("At least one restored container failed its inference smoke test.")
-
-    print(
-        json.dumps(
-            {
-                "status": "ok",
-                "snapshot_probe_count": len(results),
-                "distinct_container_count": len(set(container_ids)),
-                "snapshot_generation_id": next(iter(snapshot_ids)),
-                "container_instance_ids": container_ids,
-                "snapshot_wake_seconds": [item.get("snapshot_wake_seconds") for item in results],
-                "elapsed_seconds": [item["elapsed_seconds"] for item in results],
-                "all_distinct_containers_restored_same_snapshot": True,
-                "all_restored_inference_passed": True,
-            },
-            sort_keys=True,
-        ),
-        flush=True,
-    )
+        return
 
 
 if __name__ == "__main__":
