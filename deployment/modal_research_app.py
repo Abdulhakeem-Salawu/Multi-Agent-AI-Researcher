@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import threading
 import time
@@ -17,6 +18,7 @@ from research_agent.dependencies import build_default_dependencies
 from research_agent.graph import build_research_graph
 from research_agent.modal_service import create_modal_research_api
 from research_core.llm import OpenAICompatibleChatModel
+from research_core.runtime_telemetry import bind_runtime_marker_callback
 from research_core.retrieval import (
     SentenceTransformerCrossEncoder,
     SentenceTransformerSemanticScorer,
@@ -141,6 +143,26 @@ base_image = (
 )
 
 _cached_graph = None
+_retrieval_models_future = None
+_retrieval_models_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="retrieval-init")
+
+
+def _load_retrieval_models(semantic_name: str, reranker_name: str):
+    """Load both CPU retrieval encoders; run concurrently with vLLM initialization."""
+    semantic = SentenceTransformerSemanticScorer(semantic_name, device="cpu")
+    reranker = SentenceTransformerCrossEncoder(reranker_name, device="cpu", batch_size=16)
+    return semantic, reranker
+
+
+def _start_retrieval_models(dependencies):
+    global _retrieval_models_future
+    if dependencies.reranker_enabled and _retrieval_models_future is None:
+        _retrieval_models_future = _retrieval_models_executor.submit(
+            _load_retrieval_models,
+            dependencies.semantic_model_name,
+            dependencies.reranker_model_name,
+        )
+    return _retrieval_models_future
 
 
 def _record_progress(
@@ -304,6 +326,14 @@ def _get_research_graph():
     if _cached_graph is None:
         model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
         model_revision = os.getenv("MODAL_RESEARCH_MODEL_REVISION", "main")
+        # Construct dependencies and start CPU encoder downloads/loading first,
+        # allowing this work to overlap the L4/vLLM startup sequence.
+        dependencies = build_default_dependencies(
+            llm=None,
+            llm_model=model_id,
+            store_results=False,
+        )
+        retrieval_future = _start_retrieval_models(dependencies)
         _resolved_model_revision = _ensure_vllm_server(model_id, model_revision)
         chat_model = OpenAICompatibleChatModel(
             base_url=f"{VLLM_SERVER_URL}/v1",
@@ -312,38 +342,20 @@ def _get_research_graph():
             max_tokens=int(os.getenv("MODAL_RESEARCH_MAX_NEW_TOKENS", "4096")),
             extra_body={"chat_template_kwargs": {"enable_thinking": False}},
         )
-        dependencies = build_default_dependencies(
-            llm=chat_model,
-            llm_model=model_id,
-            store_results=False,
-        )
+        dependencies.llm = chat_model
+        dependencies.llm_model = model_id
         semantic_scorer = None
         reranker = None
-        # These compact retrieval models rerank the web-search candidate set;
-        # they do not replace the main Qwen reasoning model.
-        if dependencies.reranker_enabled:
+        if retrieval_future is not None:
             try:
-                # vLLM owns the L4 GPU and its KV cache. Keep the smaller
-                # retrieval encoders on CPU to avoid competing for GPU memory.
-                semantic_scorer = SentenceTransformerSemanticScorer(
-                    dependencies.semantic_model_name,
-                    device="cpu",
-                )
-                reranker = SentenceTransformerCrossEncoder(
-                    dependencies.reranker_model_name,
-                    device="cpu",
-                    batch_size=16,
-                )
+                semantic_scorer, reranker = retrieval_future.result()
             except Exception:
                 logger.exception(
                     "Semantic retrieval models could not be loaded; "
                     "falling back to lexical/provider ranking."
                 )
-                semantic_scorer = None
-                reranker = None
         dependencies.semantic_scorer = semantic_scorer
         dependencies.reranker = reranker
-        # Commit newly downloaded Qwen and retrieval weights for later containers.
         hf_cache.commit()
         _cached_graph = build_research_graph(dependencies)
     return _cached_graph
@@ -394,21 +406,36 @@ def run_research_task(question: str, request_id: str) -> dict:
     progress_store = modal.Dict.from_name(PROGRESS_STORE_NAME, create_if_missing=True)
     report_payload = None
     try:
+        worker_started = time.perf_counter()
+        timing_state = {"worker_started": worker_started, "first_tavily_call": None}
+        def mark_phase(phase: str) -> None:
+            elapsed = round(time.perf_counter() - worker_started, 3)
+            if phase == "first_tavily_call":
+                timing_state[phase] = elapsed
+                timings = dict(progress_store.get(request_id, {}).get("timings") or {})
+                timings.setdefault(phase, elapsed)
+                current = dict(progress_store.get(request_id, {}) or {})
+                current["timings"] = timings
+                progress_store[request_id] = current
+                _record_progress(progress_store, request_id, stage="First live web search", new_events=[
+                    {"type":"first_search_started","title":"First web search started","message":f"First Tavily request began {elapsed:.1f}s after the worker started.","created_at":datetime.now(timezone.utc).isoformat(),"elapsed_seconds":elapsed}
+                ])
+                return
+            current = dict(progress_store.get(request_id, {}) or {})
+            timings = dict(current.get("timings") or {})
+            timings[phase] = elapsed
+            current["timings"] = timings
+            progress_store[request_id] = current
+        mark_phase("worker_started")
         _record_progress(
             progress_store,
             request_id,
             status="running",
             stage="Initialising the research workflow",
-            new_events=[
-                {
-                    "type": "worker_started",
-                    "title": "Research worker started",
-                    "message": "The GPU worker has started preparing the research workflow.",
-                    "created_at": datetime.now(timezone.utc).isoformat(),
-                }
-            ],
+            new_events=[{"type":"worker_started","title":"Research worker started","message":"The GPU worker has started preparing the research workflow.","created_at":datetime.now(timezone.utc).isoformat()}],
         )
         graph = _get_research_graph()
+        mark_phase("graph_ready")
         with track_research_run("modal_worker"), observation(
             "research.run",
             metadata={
@@ -422,11 +449,13 @@ def run_research_task(question: str, request_id: str) -> dict:
                 "research.text_only": True,
             },
         ) as span:
-            for update in graph.stream(
-                {"question": question},
-                config={"configurable": {"thread_id": request_id}},
-                stream_mode="updates",
-            ):
+            with bind_runtime_marker_callback(mark_phase):
+                updates = graph.stream(
+                    {"question": question},
+                    config={"configurable": {"thread_id": request_id}},
+                    stream_mode="updates",
+                )
+                for update in updates:
                 for node_name, node_update in update.items():
                     stage = _STAGE_LABELS.get(node_name, f"Running {node_name}")
                     activity = graph_activity_events(node_name, node_update)
