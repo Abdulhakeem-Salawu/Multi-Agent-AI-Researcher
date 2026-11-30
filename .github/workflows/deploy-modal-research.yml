@@ -3,7 +3,7 @@ name: Deploy Modal research service
 on:
   workflow_dispatch:
   push:
-    branches: ["feature/langgraph-foundation"]
+    branches: ["feature/langgraph-foundation", "feature/modal-image-cold-start"]
     paths:
       - "deployment/modal_research_app.py"
       - "deployment/vllm-constraints.txt"
@@ -43,6 +43,9 @@ jobs:
           LANGFUSE_BASE_URL: ${{ secrets.LANGFUSE_BASE_URL || vars.LANGFUSE_BASE_URL || 'https://cloud.langfuse.com' }}
           LANGFUSE_TRACE_CONTENT: ${{ secrets.LANGFUSE_TRACE_CONTENT || vars.LANGFUSE_TRACE_CONTENT || 'true' }}
           OTEL_SERVICE_NAME: multi-agent-ai-researcher-modal
+          MODAL_APP_NAME: "multi-agent-ai-researcher-coldstart-test"
+          MODAL_WORKER_IMAGE_NAME: "multi-agent-ai-researcher-worker-coldstart-test"
+          MODAL_API_IMAGE_NAME: "multi-agent-ai-researcher-api-coldstart-test"
           MODAL_RESEARCH_MODEL_ID: axteam/Qwen3.5-4B-AWQ-4bit
           MODAL_RESEARCH_MODEL_REVISION: main
           MODAL_RESEARCH_USE_GPU_SNAPSHOT: "true"
@@ -71,6 +74,7 @@ jobs:
               "LANGFUSE_BASE_URL",
               "LANGFUSE_TRACE_CONTENT",
               "OTEL_SERVICE_NAME",
+              "MODAL_APP_NAME",
               "MODAL_RESEARCH_MODEL_ID",
               "MODAL_RESEARCH_MODEL_REVISION",
               "MODAL_RESEARCH_USE_GPU_SNAPSHOT",
