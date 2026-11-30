@@ -40,5 +40,5 @@ jobs:
                   value = "".join(os.environ[key].splitlines()).strip()
                   output.write(key + "=" + value + chr(10))
           PY
-      - name: Run three scale-to-zero snapshot probes
+      - name: Run five scale-to-zero snapshot probes
         run: python deployment/run_modal_snapshot_smoke.py
