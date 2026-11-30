@@ -46,6 +46,9 @@ jobs:
           MODAL_RESEARCH_MODEL_ID: axteam/Qwen3.5-4B-AWQ-4bit
           MODAL_RESEARCH_MODEL_REVISION: main
           MODAL_RESEARCH_USE_GPU_SNAPSHOT: "true"
+          MODAL_USE_NAMED_IMAGES: "false"
+          MODAL_WORKER_IMAGE_NAME: "multi-agent-ai-researcher-worker"
+          MODAL_API_IMAGE_NAME: "multi-agent-ai-researcher-api"
           MODAL_RESEARCH_MAX_MODEL_LEN: "32768"
           MODAL_RESEARCH_MAX_NUM_SEQS: "8"
           MODAL_RESEARCH_MAX_NEW_TOKENS: "4096"
@@ -71,6 +74,9 @@ jobs:
               "MODAL_RESEARCH_MODEL_ID",
               "MODAL_RESEARCH_MODEL_REVISION",
               "MODAL_RESEARCH_USE_GPU_SNAPSHOT",
+              "MODAL_USE_NAMED_IMAGES",
+              "MODAL_WORKER_IMAGE_NAME",
+              "MODAL_API_IMAGE_NAME",
               "MODAL_RESEARCH_MAX_MODEL_LEN",
               "MODAL_RESEARCH_MAX_NUM_SEQS",
               "MODAL_RESEARCH_MAX_NEW_TOKENS",
@@ -85,8 +91,16 @@ jobs:
                   if value:
                       output.write(key + "=" + value + chr(10))
           PY
+      - name: Build and publish reusable named Modal images
+        env:
+          MODAL_USE_NAMED_IMAGES: "false"
+        run: modal run deployment/modal_research_app.py::publish_runtime_images
       - name: Deploy private GPU research service
+        env:
+          MODAL_USE_NAMED_IMAGES: "true"
         run: modal deploy deployment/modal_research_app.py
       - name: Prime snapshot-enabled production research worker
         timeout-minutes: 30
+        env:
+          MODAL_USE_NAMED_IMAGES: "true"
         run: modal run deployment/modal_research_app.py::warm_snapshot_research_worker
