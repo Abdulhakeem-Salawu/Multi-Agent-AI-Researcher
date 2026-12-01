@@ -8,6 +8,7 @@ on:
 permissions:
   actions: write
   contents: read
+  issues: write
 
 concurrency:
   group: modal-coldstart-status-monitor
@@ -55,6 +56,24 @@ jobs:
              && "$deploy_status" == "completed" && "$deploy_conclusion" == "success" \
              && "$ci_sha" == "$deploy_sha" ]]; then
             echo "Both CI and the cold-start deployment test are green on the same commit."
+
+            notification_body="$(cat <<EOF
+          @${GITHUB_REPOSITORY_OWNER} The Modal cold-start experiment is green.
+
+          - CI run: https://github.com/${REPOSITORY}/actions/runs/${ci_id}
+          - Modal deployment and cold-start research test: https://github.com/${REPOSITORY}/actions/runs/${deploy_id}
+          - Tested commit: ${ci_sha}
+
+          Both workflows completed successfully on the same commit. The five-minute monitor is now stopping.
+          EOF
+          )"
+
+            gh issue create \
+              --repo "${REPOSITORY}" \
+              --title "Modal cold-start experiment is green" \
+              --assignee "${GITHUB_REPOSITORY_OWNER}" \
+              --body "$notification_body"
+
             workflow_id="$(gh api "repos/${REPOSITORY}/actions/workflows" \
               --jq '.workflows[] | select(.path == ".github/workflows/monitor-coldstart.yml") | .id')"
             if [[ -z "$workflow_id" ]]; then
