@@ -118,6 +118,9 @@ API_IMAGE_NAME = os.getenv(
 USE_NAMED_IMAGES = os.getenv("MODAL_USE_NAMED_IMAGES", "false").strip().lower() in {
     "1", "true", "yes", "on"
 }
+COLD_RESTORE_TEST_MODE = os.getenv(
+    "MODAL_RESEARCH_FORCE_COLD_RESTORE_TEST", "false"
+).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _build_worker_image():
@@ -827,10 +830,12 @@ def _vllm_snapshot_warmup(model_id: str) -> float:
     cpu=8,
     memory=32768,
     timeout=900,
-    max_containers=2,
+    max_containers=1 if COLD_RESTORE_TEST_MODE else 2,
     scaledown_window=5,
-    # Allow reuse during the short idle window; scale back to zero afterwards.
-    # This avoids another restore for closely spaced jobs without reserving a warm GPU.
+    # The isolated cold-restore experiment uses one input per container so the
+    # next invocation must restore a fresh container from the same GPU snapshot.
+    # Normal deployments retain short-window reuse and scale to zero.
+    single_use_containers=COLD_RESTORE_TEST_MODE,
     volumes={"/root/.cache/huggingface": hf_cache},
     secrets=[runtime_secret],
     enable_memory_snapshot=True,
@@ -943,7 +948,13 @@ def warm_snapshot_research_worker() -> None:
 
 @app.local_entrypoint()
 def smoke_snapshot_research_request() -> None:
-    """Exercise a cold restored GPU worker with a real, auditable research request."""
+    """Prove a fresh deployed container restores the same snapshot before research."""
+    if not COLD_RESTORE_TEST_MODE:
+        raise RuntimeError(
+            "Set MODAL_RESEARCH_FORCE_COLD_RESTORE_TEST=true when deploying the "
+            "isolated cold-restore test App."
+        )
+
     request_id = f"coldstart-e2e-{uuid.uuid4().hex}"
     api_created_at = datetime.now(timezone.utc).isoformat()
     progress_store = modal.Dict.from_name(PROGRESS_STORE_NAME, create_if_missing=True)
@@ -961,8 +972,25 @@ def smoke_snapshot_research_request() -> None:
         "Use only official Modal documentation. Present the response as a Markdown table. "
         "Use no more than 3 sources and no more than 250 words."
     )
+
+    # from_name resolves the already-deployed App. The local CLI process is only
+    # the test driver; no GPU worker is created in its ephemeral App.
     deployed_class = modal.Cls.from_name(APP_NAME, "SnapshotEnabledResearchWorker")
     worker = deployed_class()
+
+    # The first input performs one inference on the deployed snapshot worker.
+    # single_use_containers=True terminates that container after this input.
+    warmup = worker.warmup_snapshot.remote()
+    if not isinstance(warmup, dict) or warmup.get("status") != "ok":
+        raise RuntimeError(f"Deployed snapshot worker warm-up failed: {warmup!r}")
+    baseline_generation = warmup.get("snapshot_generation_id")
+    baseline_container = warmup.get("container_instance_id")
+    if not baseline_generation or not baseline_container:
+        raise RuntimeError(f"Warm-up did not return snapshot/container identity: {warmup!r}")
+
+    # A second input must start in a different container restored from the
+    # exact same snapshot generation. Single-use behavior removes any
+    # dependency on the autoscaler's timing or a fixed sleep.
     report = worker.run_research_task.remote(question, request_id)
     progress = dict(progress_store.get(request_id, {}) or {})
     timings = dict(progress.get("timings") or {})
@@ -970,6 +998,7 @@ def smoke_snapshot_research_request() -> None:
     audit = report.get("constraint_audit") or {}
     answer = str(report.get("answer") or "")
     sources = report.get("sources") or []
+    snapshot_runtime = progress.get("worker_runtime") or {}
 
     required_categories = {"source", "format", "length"}
     extracted_categories = {str(item.get("category")) for item in constraints}
@@ -986,6 +1015,8 @@ def smoke_snapshot_research_request() -> None:
         for line in answer.splitlines()
     )
     word_count = len(answer.split())
+    restored_generation = snapshot_runtime.get("snapshot_generation_id")
+    restored_container = snapshot_runtime.get("snapshot_container_instance_id")
     checks = {
         "constraint_categories_extracted": required_categories.issubset(extracted_categories),
         "constraint_audit_passed": audit.get("all_hard_constraints_satisfied") is True,
@@ -995,6 +1026,10 @@ def smoke_snapshot_research_request() -> None:
         "answer_at_most_250_words": word_count <= 250,
         "first_tavily_call_measured": "first_tavily_call" in timings,
         "queue_to_worker_measured": "queue_to_worker_seconds" in timings,
+        "same_snapshot_generation_restored": restored_generation == baseline_generation,
+        "new_container_after_single_use": (
+            bool(restored_container) and restored_container != baseline_container
+        ),
     }
     first_search_seconds = timings.get("first_tavily_call")
     queue_seconds = timings.get("queue_to_worker_seconds")
@@ -1008,7 +1043,14 @@ def smoke_snapshot_research_request() -> None:
             if queue_seconds is not None and first_search_seconds is not None
             else None
         ),
-        "snapshot_runtime": progress.get("worker_runtime") or {},
+        "snapshot_cold_restore": {
+            "baseline_generation_id": baseline_generation,
+            "restored_generation_id": restored_generation,
+            "baseline_container_instance_id": baseline_container,
+            "restored_container_instance_id": restored_container,
+            "baseline_inference_seconds": warmup.get("post_restore_inference_seconds"),
+            "restored_runtime": snapshot_runtime,
+        },
         "source_hosts": source_hosts,
         "source_count": len(sources),
         "answer_word_count": word_count,
@@ -1018,7 +1060,9 @@ def smoke_snapshot_research_request() -> None:
     }
     print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
     if not all(checks.values()):
-        raise RuntimeError("Cold-start research smoke test failed one or more enforced constraints.")
+        raise RuntimeError(
+            "Cold snapshot research test failed one or more startup or constraint checks."
+        )
 
 
 @app.cls(
