@@ -8,6 +8,7 @@ from research_agent.constraints import (
     coerce_constraint_payload,
     extract_deterministic_constraints,
     is_excluded_by_constraints,
+    max_sources_from_constraints,
     needs_hard_constraint_repair,
 )
 from research_agent.dependencies import ResearchDependencies
@@ -60,6 +61,65 @@ def test_model_extraction_rejects_constraints_not_grounded_in_user_wording():
 
     assert len(constraints) == 1
     assert constraints[0].category == "source"
+
+
+def test_source_count_limit_is_extracted_as_a_hard_upper_bound():
+    constraints = extract_deterministic_constraints(
+        "Use no more than 3 sources."
+    )
+
+    assert max_sources_from_constraints(constraints) == 3
+
+
+def test_deterministic_source_audit_uses_actual_report_source_count():
+    constraints = extract_deterministic_constraints(
+        "Use no more than 3 sources."
+    )
+    source_constraint = next(item for item in constraints if item.category == "length")
+    optimistic_audit = coerce_constraint_audit(
+        {
+            "items": [
+                {
+                    "constraint_id": source_constraint.constraint_id,
+                    "status": "satisfied",
+                    "explanation": "The model claims the source limit was met.",
+                }
+            ]
+        },
+        constraints,
+    )
+
+    audited = apply_deterministic_constraint_overrides(
+        optimistic_audit,
+        "This answer cites [S1], [S2], and [S3].",
+        constraints,
+        source_count=8,
+    )
+
+    assert audited.items[0].status == "violated"
+    assert "Detected 8 sources" in audited.items[0].explanation
+    assert audited.all_hard_constraints_satisfied is False
+    assert needs_hard_constraint_repair(audited)
+
+
+def test_source_citation_count_regex_counts_distinct_source_ids():
+    constraints = extract_deterministic_constraints(
+        "Use no more than 2 sources."
+    )
+    source_constraint = next(item for item in constraints if item.category == "length")
+    audit = coerce_constraint_audit(
+        {"items": [{"constraint_id": source_constraint.constraint_id, "status": "satisfied"}]},
+        constraints,
+    )
+
+    audited = apply_deterministic_constraint_overrides(
+        audit,
+        "Claim [S1]. Another claim [S2]. Repeated [S1].",
+        constraints,
+    )
+
+    assert audited.items[0].status == "satisfied"
+    assert "Detected 2 sources" in audited.items[0].explanation
 
 
 def test_hard_exclusions_are_applied_to_retrieved_source_metadata_and_text():
