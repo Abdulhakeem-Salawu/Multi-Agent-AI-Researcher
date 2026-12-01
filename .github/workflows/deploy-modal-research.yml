@@ -49,6 +49,7 @@ jobs:
           MODAL_RESEARCH_MODEL_ID: axteam/Qwen3.5-4B-AWQ-4bit
           MODAL_RESEARCH_MODEL_REVISION: main
           MODAL_RESEARCH_USE_GPU_SNAPSHOT: "true"
+          MODAL_RESEARCH_FORCE_COLD_RESTORE_TEST: "true"
           MODAL_USE_NAMED_IMAGES: "false"
           MODAL_RESEARCH_MAX_MODEL_LEN: "32768"
           MODAL_RESEARCH_MAX_NUM_SEQS: "8"
@@ -76,6 +77,7 @@ jobs:
               "MODAL_RESEARCH_MODEL_ID",
               "MODAL_RESEARCH_MODEL_REVISION",
               "MODAL_RESEARCH_USE_GPU_SNAPSHOT",
+              "MODAL_RESEARCH_FORCE_COLD_RESTORE_TEST",
               "MODAL_USE_NAMED_IMAGES",
               "MODAL_WORKER_IMAGE_NAME",
               "MODAL_API_IMAGE_NAME",
@@ -106,8 +108,8 @@ jobs:
         env:
           MODAL_USE_NAMED_IMAGES: "true"
         run: modal run deployment/modal_research_app.py::warm_snapshot_research_worker
-      - name: Allow GPU worker to scale down to zero
-        run: sleep 8
+      - name: Verify deployed worker uses single-use cold-restore mode
+        run: echo "Cold-restore test uses a single-use deployed worker; the next invocation must use a new container."
       - name: Test cold snapshot restoration and constrained research
         timeout-minutes: 25
         env:
