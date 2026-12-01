@@ -802,25 +802,26 @@ def _vllm_wake_after_snapshot() -> dict[str, float]:
     raise TimeoutError("vLLM did not become healthy after GPU snapshot wake-up.")
 
 
-def _vllm_snapshot_warmup(model_id: str) -> float:
-    """Run one small completion to warm or validate the restored text-only endpoint."""
+def _vllm_snapshot_warmup(model_id: str, *, repetitions: int = 1) -> float:
+    """Run small completions to warm/validate the restored text-only endpoint."""
     started = time.perf_counter()
-    response = httpx.post(
-        f"{VLLM_SERVER_URL}/v1/chat/completions",
-        json={
-            "model": model_id,
-            "messages": [{"role": "user", "content": "Reply with exactly SNAPSHOT_READY."}],
-            "temperature": 0.0,
-            "max_tokens": 12,
-            "chat_template_kwargs": {"enable_thinking": False},
-        },
-        timeout=120.0,
-    )
-    response.raise_for_status()
-    choices = response.json().get("choices") or []
-    answer = choices[0].get("message", {}).get("content") if choices else None
-    if not isinstance(answer, str) or not answer.strip():
-        raise RuntimeError("Snapshot warm-up returned an empty completion.")
+    for _ in range(max(1, repetitions)):
+        response = httpx.post(
+            f"{VLLM_SERVER_URL}/v1/chat/completions",
+            json={
+                "model": model_id,
+                "messages": [{"role": "user", "content": "Reply with exactly SNAPSHOT_READY."}],
+                "temperature": 0.0,
+                "max_tokens": 12,
+                "chat_template_kwargs": {"enable_thinking": False},
+            },
+            timeout=120.0,
+        )
+        response.raise_for_status()
+        choices = response.json().get("choices") or []
+        answer = choices[0].get("message", {}).get("content") if choices else None
+        if not isinstance(answer, str) or not answer.strip():
+            raise RuntimeError("Snapshot warm-up returned an empty completion.")
     return round(time.perf_counter() - started, 3)
 
 
@@ -851,20 +852,21 @@ class SnapshotEnabledResearchWorker:
         self.snapshot_model_id = os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
         # Build the complete graph before snapshotting. CPU retrieval encoders load
         # concurrently with vLLM, and both are captured in the same snapshot.
-        # Keep the fully initialized vLLM model resident in VRAM. Modal's GPU
-        # memory snapshot captures the model weights, CUDA context, kernels and
-        # warmed engine state directly; vLLM sleep/wake would offload those weights
-        # and defeat the point of GPU snapshot restoration.
-        self.graph = _get_research_graph(enable_sleep_mode=False)
+        # Follow Modal's vLLM snapshot pattern: initialize and warm the engine,
+        # then use vLLM Sleep Mode to offload model weights to CPU and clear KV
+        # cache before the snapshot. The post-restore hook wakes the engine.
+        self.graph = _get_research_graph(enable_sleep_mode=True)
         self.search_provider = _cached_search_provider
         if self.search_provider is None:
             raise RuntimeError("Snapshot preparation completed without a search provider.")
         # The retrieval future is complete now. Stop its idle thread before Modal
         # captures process memory; the loaded encoder objects remain in the graph.
         _retrieval_models_executor.shutdown(wait=True)
-        # _ensure_vllm_server already ran one real completion smoke test.
-        # Avoid a second completion before the GPU snapshot is captured.
-        self.snapshot_prepare_warmup_seconds = 0.0
+        self.snapshot_prepare_warmup_seconds = _vllm_snapshot_warmup(
+            self.snapshot_model_id,
+            repetitions=3,
+        )
+        _vllm_sleep_for_snapshot()
         hf_cache.commit()
         self.snapshot_prepare_seconds = round(time.perf_counter() - started, 3)
         self.snapshot_prepared_at = datetime.now(timezone.utc).isoformat()
@@ -876,14 +878,15 @@ class SnapshotEnabledResearchWorker:
 
     @modal.enter(snap=False)
     def verify_restored_snapshot(self) -> None:
-        # GPU state is restored by Modal itself. This hook deliberately performs
-        # no vLLM wake, weight transfer, CUDA initialization or inference warmup.
-        # The pre-snapshot warmup already validated the exact serving path.
+        # vLLM is intentionally in Sleep Mode inside the snapshot. Wake it after
+        # restore so weights move from snapshot-restored CPU memory back to VRAM.
         self.container_instance_id = uuid.uuid4().hex
-        self.snapshot_wake_timings = {"restore_hook_seconds": 0.0}
-        self.snapshot_wake_seconds = 0.0
-        if not _vllm_is_healthy():
-            raise RuntimeError("The vLLM process was not healthy immediately after GPU snapshot restore.")
+        self.snapshot_wake_timings = _vllm_wake_after_snapshot()
+        self.snapshot_wake_seconds = round(
+            float(self.snapshot_wake_timings.get("wake_request_seconds", 0.0))
+            + float(self.snapshot_wake_timings.get("health_ready_seconds", 0.0)),
+            3,
+        )
         logger.info(
             "GPU-resident research snapshot restored: generation=%s container=%s",
             self.snapshot_generation_id,
@@ -908,6 +911,55 @@ class SnapshotEnabledResearchWorker:
                 "snapshot_prepared_at": self.snapshot_prepared_at,
             },
         )
+
+    @modal.method()
+    def run_cold_restore_research(
+        self,
+        question: str,
+        request_id: str,
+        known_snapshot_generations: list[str],
+    ) -> dict:
+        """Seed an additional worker-type snapshot or research on a restored one."""
+        generation_id = self.snapshot_generation_id
+        container_id = self.container_instance_id
+        prior_generations = set(known_snapshot_generations or [])
+        runtime_metadata = {
+            "compute_mode": "modal_gpu_snapshot",
+            "snapshot_generation_id": generation_id,
+            "snapshot_container_instance_id": container_id,
+            "snapshot_wake_seconds": self.snapshot_wake_seconds,
+            "snapshot_wake_timings": self.snapshot_wake_timings,
+            "snapshot_prepare_seconds": self.snapshot_prepare_seconds,
+            "snapshot_prepare_warmup_seconds": self.snapshot_prepare_warmup_seconds,
+            "snapshot_prepared_at": self.snapshot_prepared_at,
+        }
+        if generation_id not in prior_generations:
+            # Modal may create distinct snapshots for different worker types on
+            # the first few cold starts. Return the ID so the caller can seed it.
+            inference_seconds = _vllm_snapshot_warmup(self.snapshot_model_id)
+            return {
+                "status": "snapshot_seeded",
+                "snapshot_generation_id": generation_id,
+                "container_instance_id": container_id,
+                "snapshot_prepare_seconds": self.snapshot_prepare_seconds,
+                "snapshot_wake_seconds": self.snapshot_wake_seconds,
+                "post_restore_inference_seconds": inference_seconds,
+            }
+
+        report = _execute_research_task(
+            question,
+            request_id,
+            graph=self.graph,
+            search_provider=self.search_provider,
+            runtime_metadata=runtime_metadata,
+        )
+        return {
+            "status": "research_completed",
+            "snapshot_generation_id": generation_id,
+            "container_instance_id": container_id,
+            "worker_runtime": runtime_metadata,
+            "report": report,
+        }
 
     @modal.method()
     def warmup_snapshot(self) -> dict[str, str | float]:
@@ -946,123 +998,6 @@ def warm_snapshot_research_worker() -> None:
     print(f"Snapshot-enabled research worker ready: {result}", flush=True)
 
 
-@app.local_entrypoint()
-def smoke_snapshot_research_request() -> None:
-    """Prove a fresh deployed container restores the same snapshot before research."""
-    if not COLD_RESTORE_TEST_MODE:
-        raise RuntimeError(
-            "Set MODAL_RESEARCH_FORCE_COLD_RESTORE_TEST=true when deploying the "
-            "isolated cold-restore test App."
-        )
-
-    request_id = f"coldstart-e2e-{uuid.uuid4().hex}"
-    api_created_at = datetime.now(timezone.utc).isoformat()
-    progress_store = modal.Dict.from_name(PROGRESS_STORE_NAME, create_if_missing=True)
-    progress_store[request_id] = {
-        "request_id": request_id,
-        "api_job_created_at": api_created_at,
-        "status": "queued",
-        "stage": "Queued for GPU snapshot restoration",
-        "events": [],
-        "last_event_id": 0,
-    }
-
-    question = (
-        "Research Modal's documented behaviour for named Images and GPU memory snapshots. "
-        "Use only official Modal documentation. Present the response as a Markdown table. "
-        "Use no more than 3 sources and no more than 250 words."
-    )
-
-    # from_name resolves the already-deployed App. The local CLI process is only
-    # the test driver; no GPU worker is created in its ephemeral App.
-    deployed_class = modal.Cls.from_name(APP_NAME, "SnapshotEnabledResearchWorker")
-    worker = deployed_class()
-
-    # The first input performs one inference on the deployed snapshot worker.
-    # single_use_containers=True terminates that container after this input.
-    warmup = worker.warmup_snapshot.remote()
-    if not isinstance(warmup, dict) or warmup.get("status") != "ok":
-        raise RuntimeError(f"Deployed snapshot worker warm-up failed: {warmup!r}")
-    baseline_generation = warmup.get("snapshot_generation_id")
-    baseline_container = warmup.get("container_instance_id")
-    if not baseline_generation or not baseline_container:
-        raise RuntimeError(f"Warm-up did not return snapshot/container identity: {warmup!r}")
-
-    # A second input must start in a different container restored from the
-    # exact same snapshot generation. Single-use behavior removes any
-    # dependency on the autoscaler's timing or a fixed sleep.
-    report = worker.run_research_task.remote(question, request_id)
-    progress = dict(progress_store.get(request_id, {}) or {})
-    timings = dict(progress.get("timings") or {})
-    constraints = report.get("constraints") or []
-    audit = report.get("constraint_audit") or {}
-    answer = str(report.get("answer") or "")
-    sources = report.get("sources") or []
-    snapshot_runtime = progress.get("worker_runtime") or {}
-
-    required_categories = {"source", "format", "length"}
-    extracted_categories = {str(item.get("category")) for item in constraints}
-    source_hosts = sorted({
-        urlparse(str(source.get("url") or "")).hostname or ""
-        for source in sources
-    })
-    official_hosts_only = all(
-        host == "modal.com" or host.endswith(".modal.com")
-        for host in source_hosts
-    )
-    table_format_ok = "|" in answer and any(
-        line.strip().startswith("|") and "---" in line
-        for line in answer.splitlines()
-    )
-    word_count = len(answer.split())
-    restored_generation = snapshot_runtime.get("snapshot_generation_id")
-    restored_container = snapshot_runtime.get("snapshot_container_instance_id")
-    checks = {
-        "constraint_categories_extracted": required_categories.issubset(extracted_categories),
-        "constraint_audit_passed": audit.get("all_hard_constraints_satisfied") is True,
-        "markdown_table": table_format_ok,
-        "source_count_at_most_3": len(sources) <= 3,
-        "official_modal_hosts_only": official_hosts_only,
-        "answer_at_most_250_words": word_count <= 250,
-        "first_tavily_call_measured": "first_tavily_call" in timings,
-        "queue_to_worker_measured": "queue_to_worker_seconds" in timings,
-        "same_snapshot_generation_restored": restored_generation == baseline_generation,
-        "new_container_after_single_use": (
-            bool(restored_container) and restored_container != baseline_container
-        ),
-    }
-    first_search_seconds = timings.get("first_tavily_call")
-    queue_seconds = timings.get("queue_to_worker_seconds")
-    result = {
-        "request_id": request_id,
-        "status": "passed" if all(checks.values()) else "failed",
-        "checks": checks,
-        "timings": timings,
-        "time_to_first_search_seconds": (
-            round(float(queue_seconds) + float(first_search_seconds), 3)
-            if queue_seconds is not None and first_search_seconds is not None
-            else None
-        ),
-        "snapshot_cold_restore": {
-            "baseline_generation_id": baseline_generation,
-            "restored_generation_id": restored_generation,
-            "baseline_container_instance_id": baseline_container,
-            "restored_container_instance_id": restored_container,
-            "baseline_inference_seconds": warmup.get("post_restore_inference_seconds"),
-            "restored_runtime": snapshot_runtime,
-        },
-        "source_hosts": source_hosts,
-        "source_count": len(sources),
-        "answer_word_count": word_count,
-        "constraints": constraints,
-        "constraint_audit": audit,
-        "answer": answer,
-    }
-    print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
-    if not all(checks.values()):
-        raise RuntimeError(
-            "Cold snapshot research test failed one or more startup or constraint checks."
-        )
 
 
 @app.cls(
