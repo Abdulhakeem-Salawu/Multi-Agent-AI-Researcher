@@ -825,6 +825,103 @@ def _vllm_snapshot_warmup(model_id: str, *, repetitions: int = 1) -> float:
     return round(time.perf_counter() - started, 3)
 
 
+@app.local_entrypoint()
+def smoke_snapshot_research_request() -> None:
+    """Exercise deployed single-use workers until a previously seeded snapshot restores."""
+    if not COLD_RESTORE_TEST_MODE:
+        raise RuntimeError("Enable MODAL_RESEARCH_FORCE_COLD_RESTORE_TEST for this experiment.")
+
+    request_id = f"coldstart-e2e-{uuid.uuid4().hex}"
+    question = (
+        "Research Modal's documented behaviour for named Images and GPU memory snapshots. "
+        "Use only official Modal documentation. Present the response as a Markdown table. "
+        "Use no more than 3 sources and no more than 250 words."
+    )
+    deployed_class = modal.Cls.from_name(APP_NAME, "SnapshotEnabledResearchWorker")
+    worker = deployed_class()
+    seen_generations: list[str] = []
+    observations: list[dict] = []
+    result = None
+
+    # Modal may seed different GPU/worker snapshot variants on initial cold starts.
+    # Each call is a separate single-use container; stop only when a generation
+    # already observed is restored, then execute the actual research in that input.
+    for attempt in range(1, 7):
+        result = worker.run_cold_restore_research.remote(
+            question,
+            request_id,
+            seen_generations,
+        )
+        observations.append(result)
+        generation = result.get("snapshot_generation_id")
+        if generation:
+            seen_generations.append(generation)
+        if result.get("status") == "research_completed":
+            break
+    else:
+        raise RuntimeError(
+            "No previously seeded GPU snapshot generation was reused after six "
+            f"single-use allocations. Observed: {observations!r}"
+        )
+
+    report = result["report"]
+    constraints = report.get("constraints") or []
+    audit = report.get("constraint_audit") or {}
+    answer = str(report.get("answer") or "")
+    sources = report.get("sources") or []
+    progress_store = modal.Dict.from_name(PROGRESS_STORE_NAME, create_if_missing=True)
+    progress = dict(progress_store.get(request_id, {}) or {})
+    timings = dict(progress.get("timings") or {})
+    required_categories = {"source", "format", "length"}
+    extracted_categories = {str(item.get("category")) for item in constraints}
+    source_hosts = sorted({
+        urlparse(str(source.get("url") or "")).hostname or ""
+        for source in sources
+    })
+    checks = {
+        "constraint_categories_extracted": required_categories.issubset(extracted_categories),
+        "constraint_audit_passed": audit.get("all_hard_constraints_satisfied") is True,
+        "markdown_table": "|" in answer and any(
+            line.strip().startswith("|") and "---" in line for line in answer.splitlines()
+        ),
+        "source_count_at_most_3": len(sources) <= 3,
+        "official_modal_hosts_only": all(
+            host == "modal.com" or host.endswith(".modal.com") for host in source_hosts
+        ),
+        "answer_at_most_250_words": len(answer.split()) <= 250,
+        "first_tavily_call_measured": "first_tavily_call" in timings,
+        "queue_to_worker_measured": "queue_to_worker_seconds" in timings,
+        "restored_generation_was_previously_seeded": (
+            result.get("snapshot_generation_id") in seen_generations[:-1]
+        ),
+    }
+    queue_seconds = timings.get("queue_to_worker_seconds")
+    search_seconds = timings.get("first_tavily_call")
+    summary = {
+        "request_id": request_id,
+        "status": "passed" if all(checks.values()) else "failed",
+        "checks": checks,
+        "snapshot_generation_id": result.get("snapshot_generation_id"),
+        "container_instance_id": result.get("container_instance_id"),
+        "observed_snapshot_generations": seen_generations,
+        "allocation_observations": observations,
+        "timings": timings,
+        "time_to_first_search_seconds": (
+            round(float(queue_seconds) + float(search_seconds), 3)
+            if queue_seconds is not None and search_seconds is not None else None
+        ),
+        "source_count": len(sources),
+        "source_hosts": source_hosts,
+        "answer_word_count": len(answer.split()),
+        "constraints": constraints,
+        "constraint_audit": audit,
+        "answer": answer,
+    }
+    print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
+    if not all(checks.values()):
+        raise RuntimeError("Cold snapshot restoration or constraint validation failed.")
+
+
 @app.cls(
     image=worker_image,
     gpu="L4",
