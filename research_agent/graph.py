@@ -40,6 +40,7 @@ from .constraints import (
     extract_deterministic_constraints,
     has_constraint_signals,
     is_excluded_by_constraints,
+    max_sources_from_constraints,
     merge_constraints,
     needs_hard_constraint_repair,
 )
@@ -681,11 +682,23 @@ def build_research_graph(
             for facet in (brief.facets if brief else [])
         }
         retrieval_limitations: list[str] = []
+        requested_source_limit = max_sources_from_constraints(constraints)
+        effective_source_limit = min(
+            dependencies.max_evidence_sources,
+            requested_source_limit
+            if requested_source_limit is not None
+            else dependencies.max_evidence_sources,
+        )
+        if requested_source_limit is not None and requested_source_limit < dependencies.max_evidence_sources:
+            retrieval_limitations.append(
+                "Evidence source selection was capped at "
+                f"{effective_source_limit} by an explicit hard user constraint."
+            )
         try:
             ranked = rank_hits_detailed(
                 state["question"],
                 raw_hits,
-                top_k=dependencies.max_evidence_sources,
+                top_k=effective_source_limit,
                 mode=dependencies.retrieval_mode,
                 semantic_scorer=dependencies.semantic_scorer,
                 reranker=dependencies.reranker,
@@ -699,7 +712,7 @@ def build_research_graph(
             ranked = rank_hits_detailed(
                 state["question"],
                 raw_hits,
-                top_k=dependencies.max_evidence_sources,
+                top_k=effective_source_limit,
                 mode=dependencies.retrieval_mode,
                 facet_queries=facet_queries,
             )
@@ -1540,6 +1553,7 @@ def build_research_graph(
                 parsed_audit,
                 current_answer,
                 constraints,
+                source_count=len(state.get("sources", [])),
             )
 
         try:
