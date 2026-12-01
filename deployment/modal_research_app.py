@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -10,6 +11,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 import modal
@@ -937,6 +939,86 @@ def warm_snapshot_research_worker() -> None:
     if result.get("snapshot_restore") != "passed" or result.get("post_restore_inference") != "passed":
         raise RuntimeError(f"Snapshot research worker did not pass restore/inference checks: {result!r}")
     print(f"Snapshot-enabled research worker ready: {result}", flush=True)
+
+
+@app.local_entrypoint()
+def smoke_snapshot_research_request() -> None:
+    """Exercise a cold restored GPU worker with a real, auditable research request."""
+    request_id = f"coldstart-e2e-{uuid.uuid4().hex}"
+    api_created_at = datetime.now(timezone.utc).isoformat()
+    progress_store = modal.Dict.from_name(PROGRESS_STORE_NAME, create_if_missing=True)
+    progress_store[request_id] = {
+        "request_id": request_id,
+        "api_job_created_at": api_created_at,
+        "status": "queued",
+        "stage": "Queued for GPU snapshot restoration",
+        "events": [],
+        "last_event_id": 0,
+    }
+
+    question = (
+        "Research Modal's documented behaviour for named Images and GPU memory snapshots. "
+        "Use only official Modal documentation. Present the response as a Markdown table. "
+        "Use no more than 3 sources and no more than 250 words."
+    )
+    deployed_class = modal.Cls.from_name(APP_NAME, "SnapshotEnabledResearchWorker")
+    worker = deployed_class()
+    report = worker.run_research_task.remote(question, request_id)
+    progress = dict(progress_store.get(request_id, {}) or {})
+    timings = dict(progress.get("timings") or {})
+    constraints = report.get("constraints") or []
+    audit = report.get("constraint_audit") or {}
+    answer = str(report.get("answer") or "")
+    sources = report.get("sources") or []
+
+    required_categories = {"source", "format", "length"}
+    extracted_categories = {str(item.get("category")) for item in constraints}
+    source_hosts = sorted({
+        urlparse(str(source.get("url") or "")).hostname or ""
+        for source in sources
+    })
+    official_hosts_only = all(
+        host == "modal.com" or host.endswith(".modal.com")
+        for host in source_hosts
+    )
+    table_format_ok = "|" in answer and any(
+        line.strip().startswith("|") and "---" in line
+        for line in answer.splitlines()
+    )
+    word_count = len(answer.split())
+    checks = {
+        "constraint_categories_extracted": required_categories.issubset(extracted_categories),
+        "constraint_audit_passed": audit.get("all_hard_constraints_satisfied") is True,
+        "markdown_table": table_format_ok,
+        "source_count_at_most_3": len(sources) <= 3,
+        "official_modal_hosts_only": official_hosts_only,
+        "answer_at_most_250_words": word_count <= 250,
+        "first_tavily_call_measured": "first_tavily_call" in timings,
+        "queue_to_worker_measured": "queue_to_worker_seconds" in timings,
+    }
+    first_search_seconds = timings.get("first_tavily_call")
+    queue_seconds = timings.get("queue_to_worker_seconds")
+    result = {
+        "request_id": request_id,
+        "status": "passed" if all(checks.values()) else "failed",
+        "checks": checks,
+        "timings": timings,
+        "time_to_first_search_seconds": (
+            round(float(queue_seconds) + float(first_search_seconds), 3)
+            if queue_seconds is not None and first_search_seconds is not None
+            else None
+        ),
+        "snapshot_runtime": progress.get("worker_runtime") or {},
+        "source_hosts": source_hosts,
+        "source_count": len(sources),
+        "answer_word_count": word_count,
+        "constraints": constraints,
+        "constraint_audit": audit,
+        "answer": answer,
+    }
+    print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
+    if not all(checks.values()):
+        raise RuntimeError("Cold-start research smoke test failed one or more enforced constraints.")
 
 
 @app.cls(
