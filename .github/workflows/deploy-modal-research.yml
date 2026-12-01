@@ -106,3 +106,10 @@ jobs:
         env:
           MODAL_USE_NAMED_IMAGES: "true"
         run: modal run deployment/modal_research_app.py::warm_snapshot_research_worker
+      - name: Allow GPU worker to scale down to zero
+        run: sleep 8
+      - name: Test cold snapshot restoration and constrained research
+        timeout-minutes: 25
+        env:
+          MODAL_USE_NAMED_IMAGES: "true"
+        run: modal run deployment/modal_research_app.py::smoke_snapshot_research_request
