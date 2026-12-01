@@ -52,9 +52,18 @@ jobs:
           echo "Latest CI: run=${ci_id}, status=${ci_status}, conclusion=${ci_conclusion}, sha=${ci_sha}"
           echo "Latest deploy: run=${deploy_id}, status=${deploy_status}, conclusion=${deploy_conclusion}, sha=${deploy_sha}"
 
+          # The deploy workflow intentionally runs only for runtime/deployment changes.
+          # A later tests-only commit need not redeploy the same runtime. Accept the
+          # deployment when its commit is identical to, or an ancestor of, the CI commit.
+          compare_status="unknown"
+          if [[ "$ci_sha" != "missing" && "$deploy_sha" != "missing" ]]; then
+            compare_status="$(gh api "repos/${REPOSITORY}/compare/${deploy_sha}...${ci_sha}" --jq '.status')"
+          fi
+          echo "Deployment commit relationship to latest CI commit: ${compare_status}"
+
           if [[ "$ci_status" == "completed" && "$ci_conclusion" == "success" \
              && "$deploy_status" == "completed" && "$deploy_conclusion" == "success" \
-             && "$ci_sha" == "$deploy_sha" ]]; then
+             && ( "$compare_status" == "ahead" || "$compare_status" == "identical" ) ]]; then
             echo "Both CI and the cold-start deployment test are green on the same commit."
 
             notification_body="$(cat <<EOF
@@ -62,9 +71,10 @@ jobs:
 
           - CI run: https://github.com/${REPOSITORY}/actions/runs/${ci_id}
           - Modal deployment and cold-start research test: https://github.com/${REPOSITORY}/actions/runs/${deploy_id}
-          - Tested commit: ${ci_sha}
+          - Latest CI commit: ${ci_sha}
+          - Deployed runtime commit: ${deploy_sha}
 
-          Both workflows completed successfully on the same commit. The five-minute monitor is now stopping.
+          The deployed runtime commit is identical to or an ancestor of the latest CI commit, and both workflows passed. The five-minute monitor is now stopping.
           EOF
           )"
 
