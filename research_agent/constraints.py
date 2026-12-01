@@ -395,9 +395,42 @@ def coerce_constraint_audit(
 
 
 
+def max_sources_from_constraints(
+    constraints: list[dict[str, Any]] | list[ResearchConstraint],
+) -> int | None:
+    """Return the strictest explicit hard upper bound on report sources."""
+    limits: list[int] = []
+    for raw in constraints:
+        constraint = (
+            raw
+            if isinstance(raw, ResearchConstraint)
+            else ResearchConstraint.model_validate(raw)
+        )
+        if constraint.strength != "hard" or constraint.category != "length":
+            continue
+        match = re.search(
+            r"(\d+)\s*(?:sources?|references?)",
+            constraint.target or "",
+            re.IGNORECASE,
+        )
+        if not match:
+            continue
+        directive = normalise_constraint_text(constraint.source_text)
+        if any(term in directive for term in ("at least", "minimum of", "no fewer than")):
+            continue
+        limit = int(match.group(1))
+        if any(term in directive for term in ("under", "below", "less than")):
+            limit -= 1
+        if limit >= 0:
+            limits.append(limit)
+    return min(limits) if limits else None
+
+
 def _deterministic_constraint_result(
     answer: str,
     constraint: ResearchConstraint,
+    *,
+    source_count: int | None = None,
 ) -> tuple[str, str] | None:
     """Return an objective result for structural constraints that can be checked locally."""
     text = answer or ""
@@ -447,7 +480,11 @@ def _deterministic_constraint_result(
         if unit.startswith("word"):
             actual = len(re.findall(r"\b[\w'-]+\b", text))
         elif unit.startswith(("source", "reference")):
-            actual = len(set(re.findall(r"\\[S\d+\\]", text)))
+            actual = (
+                source_count
+                if source_count is not None
+                else len(set(re.findall(r"\[(S\d+)\]", text)))
+            )
         elif unit.startswith("bullet"):
             actual = len(re.findall(r"(?m)^\s*[-*+]\s+", text))
         elif unit.startswith("item"):
@@ -478,6 +515,8 @@ def apply_deterministic_constraint_overrides(
     audit: ResearchConstraintAudit,
     answer: str,
     constraints: list[dict[str, Any]] | list[ResearchConstraint],
+    *,
+    source_count: int | None = None,
 ) -> ResearchConstraintAudit:
     """Override model audit decisions when a hard structural check gives an objective answer."""
     known = {
@@ -495,7 +534,11 @@ def apply_deterministic_constraint_overrides(
         if constraint is None or constraint.strength != "hard":
             updated_items.append(audit_item)
             continue
-        result = _deterministic_constraint_result(answer, constraint)
+        result = _deterministic_constraint_result(
+            answer,
+            constraint,
+            source_count=source_count,
+        )
         if result is None:
             updated_items.append(audit_item)
             continue
