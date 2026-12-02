@@ -1,0 +1,92 @@
+name: Deploy Modal research service
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths:
+      - "deployment/modal_research_app.py"
+      - "deployment/vllm-constraints.txt"
+      - "research_agent/**"
+      - "research_core/**"
+      - "research_observability/**"
+      - "pyproject.toml"
+      - ".github/workflows/deploy-modal-research.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: modal-research-deploy
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install Modal CLI
+        run: python -m pip install -e ".[cloud]"
+      - name: Normalize deployment secrets safely
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          TAVILY_KEY: ${{ secrets.TAVILY_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          LANGFUSE_BASE_URL: ${{ secrets.LANGFUSE_BASE_URL || vars.LANGFUSE_BASE_URL || 'https://cloud.langfuse.com' }}
+          LANGFUSE_TRACE_CONTENT: ${{ secrets.LANGFUSE_TRACE_CONTENT || vars.LANGFUSE_TRACE_CONTENT || 'true' }}
+          OTEL_SERVICE_NAME: multi-agent-ai-researcher-modal
+          MODAL_RESEARCH_MODEL_ID: axteam/Qwen3.5-4B-AWQ-4bit
+          MODAL_RESEARCH_MODEL_REVISION: main
+          MODAL_RESEARCH_USE_GPU_SNAPSHOT: "true"
+          MODAL_RESEARCH_MAX_MODEL_LEN: "32768"
+          MODAL_RESEARCH_MAX_NUM_SEQS: "8"
+          MODAL_RESEARCH_MAX_NEW_TOKENS: "4096"
+          MODAL_RESEARCH_SPECULATIVE_TOKENS: "1"
+          MODAL_RESEARCH_GPU_MEMORY_UTILIZATION: "0.88"
+          MODAL_RESEARCH_LLM_TIMEOUT_SECONDS: "180"
+          MODAL_RESEARCH_VLLM_STARTUP_TIMEOUT_SECONDS: "600"
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          keys = (
+              "MODAL_TOKEN_ID",
+              "MODAL_TOKEN_SECRET",
+              "TAVILY_KEY",
+              "HF_TOKEN",
+              "LANGFUSE_PUBLIC_KEY",
+              "LANGFUSE_SECRET_KEY",
+              "LANGFUSE_BASE_URL",
+              "LANGFUSE_TRACE_CONTENT",
+              "OTEL_SERVICE_NAME",
+              "MODAL_RESEARCH_MODEL_ID",
+              "MODAL_RESEARCH_MODEL_REVISION",
+              "MODAL_RESEARCH_USE_GPU_SNAPSHOT",
+              "MODAL_RESEARCH_MAX_MODEL_LEN",
+              "MODAL_RESEARCH_MAX_NUM_SEQS",
+              "MODAL_RESEARCH_MAX_NEW_TOKENS",
+              "MODAL_RESEARCH_SPECULATIVE_TOKENS",
+              "MODAL_RESEARCH_GPU_MEMORY_UTILIZATION",
+              "MODAL_RESEARCH_LLM_TIMEOUT_SECONDS",
+              "MODAL_RESEARCH_VLLM_STARTUP_TIMEOUT_SECONDS",
+          )
+          with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
+              for key in keys:
+                  value = "".join(os.getenv(key, "").splitlines()).strip()
+                  if value:
+                      output.write(key + "=" + value + chr(10))
+          PY
+      - name: Deploy private GPU research service
+        run: modal deploy deployment/modal_research_app.py
+      - name: Prime snapshot-enabled production research worker
+        timeout-minutes: 30
+        run: modal run deployment/modal_research_app.py::warm_snapshot_research_worker

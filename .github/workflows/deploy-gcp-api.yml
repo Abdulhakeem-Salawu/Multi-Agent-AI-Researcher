@@ -1,0 +1,218 @@
+name: Deploy GCP research API
+# Triggered after the project IAM grants for Cloud Run source deployment were applied.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/deploy-gcp-api.yml
+      - deployment/bootstrap_gcp_iam.sh
+      - deployment/cloudbuild-research-api.yaml
+      - .python-version
+      - research_agent/**
+      - research_core/**
+      - research_observability/**
+      - pyproject.toml
+      - requirements.txt
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  PROJECT_ID: pioneering-axe-233302
+  REGION: us-central1
+  SERVICE_NAME: multi-agent-ai-researcher-api
+  RUNTIME_SERVICE_ACCOUNT: research-api-runtime@pioneering-axe-233302.iam.gserviceaccount.com
+  MODAL_RESEARCH_URL: https://hakeemsalawu3--multi-agent-ai-researcher-research-api.us-east.modal.run
+  FRONTEND_ORIGIN: https://multi-agent-ai-researcher-focp.netlify.app
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID || secrets.GOOGLE_OAUTH_CLIENT_ID }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install Modal CLI for one-time proxy-token provisioning
+        run: python -m pip install -e ".[cloud]"
+      - id: auth
+        name: Authenticate to Google Cloud with Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/676702284459/locations/global/workloadIdentityPools/github-actions/providers/github-provider
+          service_account: research-api-deployer@pioneering-axe-233302.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Create dedicated Modal proxy token if not provisioned yet
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: |
+          set -euo pipefail
+          # GitHub Actions secrets sometimes include pasted trailing newlines.
+          # Modal rejects newline characters in credential metadata.
+          export MODAL_TOKEN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | tr -d '\r\n')"
+          export MODAL_TOKEN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | tr -d '\r\n')"
+          if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
+            echo "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET must both be configured as GitHub Actions secrets." >&2
+            exit 1
+          fi
+          if ! gcloud secrets describe modal-proxy-token-id --project="$PROJECT_ID" >/dev/null 2>&1 || \
+             ! gcloud secrets describe modal-proxy-token-secret --project="$PROJECT_ID" >/dev/null 2>&1; then
+            modal workspace proxy-tokens create --name gcp-multi-agent-researcher --json > "$RUNNER_TEMP/modal-proxy-token.json"
+            python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          payload = json.loads(Path(os.environ["RUNNER_TEMP"] + "/modal-proxy-token.json").read_text())
+          values = []
+
+          def collect(value):
+              if isinstance(value, dict):
+                  for nested in value.values():
+                      collect(nested)
+              elif isinstance(value, list):
+                  for nested in value:
+                      collect(nested)
+              elif isinstance(value, str):
+                  values.append(value)
+
+          collect(payload)
+          token_id = next((value for value in values if value.startswith("wk-")), None)
+          token_secret = next((value for value in values if value.startswith("ws-")), None)
+          if not token_id or not token_secret:
+              raise SystemExit("Modal proxy-token JSON did not contain the expected token ID and secret.")
+          token_dir = Path(os.environ["RUNNER_TEMP"])
+          (token_dir / "modal-proxy-token-id").write_text(token_id)
+          (token_dir / "modal-proxy-token-secret").write_text(token_secret)
+          PY
+            MODAL_PROXY_TOKEN_ID="$(cat "$RUNNER_TEMP/modal-proxy-token-id")"
+            MODAL_PROXY_TOKEN_SECRET="$(cat "$RUNNER_TEMP/modal-proxy-token-secret")"
+            for secret_name in modal-proxy-token-id modal-proxy-token-secret; do
+              gcloud secrets describe "$secret_name" --project="$PROJECT_ID" >/dev/null 2>&1 || \
+                gcloud secrets create "$secret_name" --replication-policy=automatic --project="$PROJECT_ID"
+            done
+            printf '%s' "$MODAL_PROXY_TOKEN_ID" | gcloud secrets versions add modal-proxy-token-id --data-file=- --project="$PROJECT_ID"
+            printf '%s' "$MODAL_PROXY_TOKEN_SECRET" | gcloud secrets versions add modal-proxy-token-secret --data-file=- --project="$PROJECT_ID"
+          fi
+      - name: Grant Cloud Run runtime access to proxy-token secrets
+        run: |
+          gcloud secrets add-iam-policy-binding modal-proxy-token-id --member="serviceAccount:$RUNTIME_SERVICE_ACCOUNT" --role=roles/secretmanager.secretAccessor --project="$PROJECT_ID"
+          gcloud secrets add-iam-policy-binding modal-proxy-token-secret --member="serviceAccount:$RUNTIME_SERVICE_ACCOUNT" --role=roles/secretmanager.secretAccessor --project="$PROJECT_ID"
+      - name: Validate Google OAuth client configuration
+        run: |
+          if [ -z "$GOOGLE_OAUTH_CLIENT_ID" ]; then
+            echo "Set GOOGLE_OAUTH_CLIENT_ID as a GitHub Actions variable or repository secret before deployment." >&2
+            exit 1
+          fi
+      - name: Build and deploy Google-authenticated Cloud Run API
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+
+          # Build the image asynchronously with Cloud Build buildpacks. The
+          # previous "gcloud run deploy --source" path internally polled Cloud
+          # Build operations too frequently and hit the 60-requests/min quota.
+          IMAGE_URI="us-central1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/$SERVICE_NAME:$GITHUB_SHA"
+          BUILD_ID="$(gcloud builds submit . \
+            --config=deployment/cloudbuild-research-api.yaml \
+            --project="$PROJECT_ID" \
+            --region="$REGION" \
+            --substitutions="_IMAGE_URI=$IMAGE_URI" \
+            --async \
+            --format='value(ID)')"
+          if [ -z "$BUILD_ID" ]; then
+            echo "Cloud Build did not return a build ID." >&2
+            exit 1
+          fi
+          echo "Submitted Cloud Build: $BUILD_ID"
+
+          # One Cloud Build status read every 10 seconds stays comfortably
+          # below the project's Build and Operation Get requests quota.
+          BUILD_STATUS=""
+          for attempt in $(seq 1 120); do
+            BUILD_STATUS="$(gcloud builds describe "$BUILD_ID" --project="$PROJECT_ID" --region="$REGION" --format='value(status)' 2>/dev/null || true)"
+            case "$BUILD_STATUS" in
+              SUCCESS)
+                echo "Cloud Build succeeded: $BUILD_ID"
+                break
+                ;;
+              FAILURE|INTERNAL_ERROR|TIMEOUT|CANCELLED|EXPIRED)
+                echo "Cloud Build ended with status $BUILD_STATUS." >&2
+                gcloud builds describe "$BUILD_ID" --project="$PROJECT_ID" --region="$REGION" --format=yaml >&2 || true
+                exit 1
+                ;;
+            esac
+            echo "Waiting for Cloud Build $BUILD_ID (attempt $attempt/120; status=$BUILD_STATUS)..."
+            sleep 10
+          done
+          if [ "$BUILD_STATUS" != "SUCCESS" ]; then
+            echo "Timed out waiting for Cloud Build $BUILD_ID." >&2
+            gcloud builds describe "$BUILD_ID" --project="$PROJECT_ID" --region="$REGION" --format=yaml >&2 || true
+            exit 1
+          fi
+
+          gcloud run deploy "$SERVICE_NAME" \
+            --image="$IMAGE_URI" \
+            --project="$PROJECT_ID" \
+            --region="$REGION" \
+            --platform=managed \
+            --service-account="$RUNTIME_SERVICE_ACCOUNT" \
+            --allow-unauthenticated \
+            --cpu=1 \
+            --memory=1Gi \
+            --min=0 \
+            --max=3 \
+            --timeout=900 \
+            --concurrency=1 \
+            --async \
+            --set-env-vars="RESEARCH_EXECUTION_BACKEND=modal,RESEARCH_STORAGE_BACKEND=firestore,RESEARCH_AUTH_REQUIRED=true,GOOGLE_OAUTH_CLIENT_ID=$GOOGLE_OAUTH_CLIENT_ID,GOOGLE_CLOUD_PROJECT=pioneering-axe-233302,MODAL_RESEARCH_TIMEOUT_SECONDS=900,MODAL_RESEARCH_URL=$MODAL_RESEARCH_URL,FRONTEND_ORIGINS=$FRONTEND_ORIGIN" \
+            --set-secrets=MODAL_PROXY_TOKEN_ID=modal-proxy-token-id:latest,MODAL_PROXY_TOKEN_SECRET=modal-proxy-token-secret:latest
+
+          # Poll Cloud Run readiness separately from the Cloud Build operation.
+          for attempt in $(seq 1 90); do
+            if service_json="$(gcloud run services describe "$SERVICE_NAME" --project="$PROJECT_ID" --region="$REGION" --format=json 2>/dev/null)"; then
+              IFS=$'\t' read -r ready latest_created latest_ready url reason message < <(
+                printf '%s' "$service_json" | python -c '
+          import json, sys
+          service = json.load(sys.stdin)
+          status = service.get("status", {})
+          conditions = status.get("conditions", [])
+          ready_condition = next((item for item in conditions if item.get("type") == "Ready"), {})
+          values = [
+              str(ready_condition.get("status", "")),
+              str(status.get("latestCreatedRevisionName", "")),
+              str(status.get("latestReadyRevisionName", "")),
+              str(status.get("url", "")),
+              str(ready_condition.get("reason", "")).replace("\t", " ").replace("\n", " "),
+              str(ready_condition.get("message", "")).replace("\t", " ").replace("\n", " "),
+          ]
+          print("\t".join(values))
+          '
+              )
+
+              if [ "$ready" = "True" ] && [ -n "$latest_created" ] && [ "$latest_created" = "$latest_ready" ]; then
+                echo "Cloud Run service is ready: $url"
+                exit 0
+              fi
+
+              if [ "$ready" = "False" ] && [[ "$reason" =~ (RevisionFailed|BuildFailed|ContainerFailedToStart|HealthCheckContainerError|ContainerMissing) ]]; then
+                echo "Cloud Run reported a terminal readiness failure: $reason" >&2
+                echo "$message" >&2
+                exit 1
+              fi
+            fi
+
+            echo "Waiting for Cloud Run revision readiness (attempt $attempt/90)..."
+            sleep 10
+          done
+
+          echo "Timed out waiting for Cloud Run service readiness." >&2
+          gcloud run services describe "$SERVICE_NAME" --project="$PROJECT_ID" --region="$REGION" --format=yaml
+          exit 1
