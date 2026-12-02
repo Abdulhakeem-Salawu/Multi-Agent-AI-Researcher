@@ -1,5 +1,0 @@
-# Keep the vLLM 0.32.0 CUDA 13 runtime compatible with the Qwen3.5 AWQ checkpoint.
-# The model card specifies these versions; do not let sentence-transformers upgrade them.
-torch==2.13.0
-transformers>=5.16.1,<5.20
-compressed-tensors==0.17.0

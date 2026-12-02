@@ -2,13 +2,13 @@ name: frontend
 
 on:
   push:
-    branches: ["main", "feature/**", "frontend"]
+    branches: ["frontend"]
     paths:
       - "frontend/**"
       - "netlify.toml"
       - ".github/workflows/frontend.yml"
   pull_request:
-    branches: ["main"]
+    branches: ["frontend"]
     paths:
       - "frontend/**"
       - ".github/workflows/frontend.yml"
