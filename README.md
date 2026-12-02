@@ -121,7 +121,7 @@ The confidence values and review scores are model assessments, not calibrated pr
 
 ## Modal GPU research service and GCP API
 
-The interactive research service is separate from the external benchmark runner. It hosts the existing LangGraph workflow and the Hugging Face `Qwen/Qwen3-1.7B` model on a Modal L4 GPU. Deploy it from the repository root after configuring Modal CLI access and the local environment:
+The interactive research service is separate from the external benchmark runner. It hosts the existing LangGraph workflow and the Hugging Face `Qwen/Qwen3.5-4B` model on a Modal L4 GPU. Deploy it from the repository root after configuring Modal CLI access and the local environment:
 
 ```bash
 pip install -e '.[cloud,observability]'
@@ -301,7 +301,7 @@ Pinned dataset downloads, local-only BrowseComp-Plus preparation and FTS5 indexi
 
 ## Modal cloud benchmark execution
 
-The repository includes a manually dispatched GitHub Actions workflow that runs external benchmark preparation and experiments inside Modal. Your `TAVILY_KEY` secret is recognized. Configure `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` GitHub secrets (separate from your local `modal setup`). The cloud workflow defaults to `Qwen/Qwen3-1.7B`, loaded directly from Hugging Face on a Modal L4 GPU and cached in a persistent Modal Volume. Your existing `TAVILY_KEY` GitHub secret is used without renaming; model endpoint secrets are not required for this setup.
+The repository includes a manually dispatched GitHub Actions workflow that runs external benchmark preparation and experiments inside Modal. Your `TAVILY_KEY` secret is recognized. Configure `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` GitHub secrets (separate from your local `modal setup`). The cloud workflow defaults to `Qwen/Qwen3.5-4B`, loaded directly from Hugging Face on a Modal L4 GPU and cached in a persistent Modal Volume. Your existing `TAVILY_KEY` GitHub secret is used without renaming; model endpoint secrets are not required for this setup.
 
 Large dataset and BrowseComp-Plus corpus downloads are made directly by Modal workers and saved to a persistent Modal Volume. They are not downloaded by your local computer or copied into GitHub. Retrieve only the small `summary.json` outputs unless you deliberately intend to transfer the corpus.
 
