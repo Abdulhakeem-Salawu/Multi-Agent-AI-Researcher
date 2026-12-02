@@ -1,0 +1,103 @@
+name: Monitor Modal cold-start experiment
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+  issues: write
+
+concurrency:
+  group: modal-coldstart-status-monitor
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check latest CI and Modal deployment for the experiment branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH: feature/modal-image-cold-start
+          CI_WORKFLOW_ID: "433204795"
+          DEPLOY_WORKFLOW_ID: "434083976"
+        run: |
+          set -euo pipefail
+
+          encoded_branch="${BRANCH//\//%2F}"
+          ci_json="$(gh api "repos/${REPOSITORY}/actions/workflows/${CI_WORKFLOW_ID}/runs?branch=${encoded_branch}&per_page=1")"
+          deploy_json="$(gh api "repos/${REPOSITORY}/actions/workflows/${DEPLOY_WORKFLOW_ID}/runs?branch=${encoded_branch}&per_page=1")"
+
+          ci_row="$(jq -r '.workflow_runs[0] // {} | [.id // "missing", .status // "missing", .conclusion // "none", .head_sha // "missing"] | @tsv' <<< "$ci_json")"
+          deploy_row="$(jq -r '.workflow_runs[0] // {} | [.id // "missing", .status // "missing", .conclusion // "none", .head_sha // "missing"] | @tsv' <<< "$deploy_json")"
+
+          IFS=$'\t' read -r ci_id ci_status ci_conclusion ci_sha <<< "$ci_row"
+          IFS=$'\t' read -r deploy_id deploy_status deploy_conclusion deploy_sha <<< "$deploy_row"
+
+          {
+            echo "## Modal cold-start experiment status"
+            echo
+            echo "| Workflow | Run | Status | Conclusion | Commit |"
+            echo "|---|---:|---|---|---|"
+            echo "| CI/tests | ${ci_id} | ${ci_status} | ${ci_conclusion} | ${ci_sha:0:12} |"
+            echo "| Modal deployment + cold test | ${deploy_id} | ${deploy_status} | ${deploy_conclusion} | ${deploy_sha:0:12} |"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Latest CI: run=${ci_id}, status=${ci_status}, conclusion=${ci_conclusion}, sha=${ci_sha}"
+          echo "Latest deploy: run=${deploy_id}, status=${deploy_status}, conclusion=${deploy_conclusion}, sha=${deploy_sha}"
+
+          # The deploy workflow intentionally runs only for runtime/deployment changes.
+          # A later tests-only commit need not redeploy the same runtime. Accept the
+          # deployment when its commit is identical to, or an ancestor of, the CI commit.
+          compare_status="unknown"
+          if [[ "$ci_sha" != "missing" && "$deploy_sha" != "missing" ]]; then
+            compare_status="$(gh api "repos/${REPOSITORY}/compare/${deploy_sha}...${ci_sha}" --jq '.status')"
+          fi
+          echo "Deployment commit relationship to latest CI commit: ${compare_status}"
+
+          if [[ "$ci_status" == "completed" && "$ci_conclusion" == "success" \
+             && "$deploy_status" == "completed" && "$deploy_conclusion" == "success" \
+             && ( "$compare_status" == "ahead" || "$compare_status" == "identical" ) ]]; then
+            echo "Both CI and the cold-start deployment test are green on the same commit."
+
+            notification_body="$(cat <<EOF
+          @${GITHUB_REPOSITORY_OWNER} The Modal cold-start experiment is green.
+
+          - CI run: https://github.com/${REPOSITORY}/actions/runs/${ci_id}
+          - Modal deployment and cold-start research test: https://github.com/${REPOSITORY}/actions/runs/${deploy_id}
+          - Latest CI commit: ${ci_sha}
+          - Deployed runtime commit: ${deploy_sha}
+
+          The deployed runtime commit is identical to or an ancestor of the latest CI commit, and both workflows passed. The five-minute monitor is now stopping.
+          EOF
+          )"
+
+            gh issue create \
+              --repo "${REPOSITORY}" \
+              --title "Modal cold-start experiment is green" \
+              --assignee "${GITHUB_REPOSITORY_OWNER}" \
+              --body "$notification_body"
+
+            workflow_id="$(gh api "repos/${REPOSITORY}/actions/workflows" \
+              --jq '.workflows[] | select(.path == ".github/workflows/monitor-coldstart.yml") | .id')"
+            if [[ -z "$workflow_id" ]]; then
+              echo "::error::Could not resolve the monitor workflow ID; leaving the monitor enabled."
+              exit 1
+            fi
+            gh api --method PUT "repos/${REPOSITORY}/actions/workflows/${workflow_id}/disable"
+            echo "Monitor disabled after successful completion."
+          else
+            echo "Not green yet; the next scheduled check will re-evaluate the latest runs."
+            if [[ "$ci_status" == "completed" && "$ci_conclusion" != "success" ]]; then
+              echo "::warning::The latest CI run is not green."
+            fi
+            if [[ "$deploy_status" == "completed" && "$deploy_conclusion" != "success" ]]; then
+              echo "::warning::The latest Modal deployment/cold-start test is not green. The monitor checks status but does not rerun or repair failed jobs."
+            fi
+          fi
