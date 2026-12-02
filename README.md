@@ -327,3 +327,9 @@ Before deploying:
 
 Google OAuth sign-in does not require Firebase onboarding. OAuth access policies and user consent requirements still apply.
 
+## Branch and deployment strategy
+
+- `main` is the production source of truth. Modal and Google Cloud Run deployment workflows run from `main`.
+- `frontend` is the dedicated Vue application branch used by Netlify.
+- `feature/modal-image-cold-start` remains an isolated experiment and is not part of the production promotion.
+
