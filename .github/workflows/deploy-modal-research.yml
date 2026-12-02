@@ -3,7 +3,7 @@ name: Deploy Modal research service
 on:
   workflow_dispatch:
   push:
-    branches: ["feature/langgraph-foundation"]
+    branches: ["main"]
     paths:
       - "deployment/modal_research_app.py"
       - "deployment/vllm-constraints.txt"
