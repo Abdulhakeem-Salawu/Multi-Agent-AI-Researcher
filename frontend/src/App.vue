@@ -257,6 +257,38 @@ function formatDate(value: string): string {
       </div>
     </aside>
 
+    <nav class="mobile-nav" aria-label="Primary navigation">
+      <button
+        class="mobile-nav-item"
+        :class="{ active: activeView === 'workspace' }"
+        type="button"
+        :aria-current="activeView === 'workspace' ? 'page' : undefined"
+        @click="showWorkspace"
+      >
+        <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <rect x="3" y="3" width="14" height="14" rx="3" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M6.5 7h7M6.5 10h7M6.5 13h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+        <span>Workspace</span>
+      </button>
+      <button
+        class="mobile-nav-item"
+        :class="{ active: activeView === 'history' }"
+        type="button"
+        :aria-current="activeView === 'history' ? 'page' : undefined"
+        @click="openHistory"
+      >
+        <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M4 5.5h12M4 10h12M4 14.5h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="2.7" cy="5.5" r=".7" fill="currentColor"/>
+          <circle cx="2.7" cy="10" r=".7" fill="currentColor"/>
+          <circle cx="2.7" cy="14.5" r=".7" fill="currentColor"/>
+        </svg>
+        <span>Run history</span>
+        <span v-if="historyRuns.length" class="mobile-history-count">{{ historyRuns.length }}</span>
+      </button>
+    </nav>
+
     <main class="main-panel">
       <header class="topbar">
         <div class="breadcrumb">
