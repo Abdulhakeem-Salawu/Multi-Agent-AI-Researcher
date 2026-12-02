@@ -2,7 +2,7 @@ name: frontend
 
 on:
   push:
-    branches: ["main", "feature/**"]
+    branches: ["main", "feature/**", "frontend"]
     paths:
       - "frontend/**"
       - "netlify.toml"
