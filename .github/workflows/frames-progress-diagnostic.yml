@@ -6,6 +6,7 @@ on:
       - evaluation/production-frames-baseline
     paths:
       - .github/workflows/frames-progress-diagnostic.yml
+      - evaluation/progress_diagnostic_app.py
   workflow_dispatch:
 
 permissions:
