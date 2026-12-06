@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 from evaluation.external.models import ExternalBenchmarkItem
-from evaluation.external.production_judge import judge_frames_report
+from evaluation.external.production_judge import _parse_json, judge_frames_report
 
 
 class FakeJudge:
@@ -134,3 +134,12 @@ def test_independent_frames_judge_downgrades_unsupported_exact_quote() -> None:
     )
     assert result["judgment"]["citation_claim_reviews"][0]["verdict"] == "insufficient_evidence"
     assert result["judgment"]["citation_support_rate"] == 0.0
+
+
+
+def test_parse_json_repairs_malformed_or_truncated_judge_output() -> None:
+    repaired = _parse_json('''```json
+{"answer_verdict": "correct", "score": }
+```''')
+    assert isinstance(repaired, dict)
+    assert repaired["answer_verdict"] == "correct"
