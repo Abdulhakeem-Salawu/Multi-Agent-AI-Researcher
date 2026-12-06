@@ -136,6 +136,13 @@ def inspect_progress() -> dict[str, Any]:
                     "manifest_finished_at": run_manifest.get("finished_at"),
                     "manifest_completed_count": run_manifest.get("completed_count"),
                     "manifest_failed_count": run_manifest.get("failed_count"),
+                    "agent_identity": run_manifest.get("agent"),
+                    "evaluator_identity": run_manifest.get("evaluator"),
+                    "evaluator_warmup_status": (
+                        (run_manifest.get("evaluator") or {})
+                        .get("warmup_smoke_test", {})
+                        .get("status")
+                    ),
                     "predictions": prediction_rows,
                     "files": files,
                 })
