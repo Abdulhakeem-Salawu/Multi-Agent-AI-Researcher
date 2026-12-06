@@ -389,6 +389,8 @@ class TransformersQwen35ChatModel:
             add_generation_prompt=True,
             return_dict=True,
             return_tensors="pt",
+            truncation=True,
+            max_length=self.max_input_tokens,
             enable_thinking=self.enable_thinking,
         )
         inputs = {
