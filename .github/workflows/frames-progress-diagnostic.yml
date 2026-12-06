@@ -1,6 +1,11 @@
 name: Inspect live Modal evaluation progress
 
 on:
+  push:
+    branches:
+      - evaluation/production-frames-baseline
+    paths:
+      - .github/workflows/frames-progress-diagnostic.yml
   workflow_dispatch:
 
 permissions:
