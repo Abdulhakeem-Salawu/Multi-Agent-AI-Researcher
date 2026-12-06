@@ -422,7 +422,24 @@ def aggregate_frames_run(
         report_lines.append(
             f"| {category} | {count} | {completed_reasoning_counts.get(category, 0)} |"
         )
+    phase_distributions = summary.get("component_phase_timing_distributions_seconds", {})
     report_lines.extend([
+        "",
+        "## Component phase timing diagnostics",
+        "",
+        "These are wall-time windows derived from production progress-event timestamps, not per-node CPU execution durations. Parallel search activity can overlap.",
+        "",
+        "| Phase window | Mean (s) | Median (s) | P95 (s) | Samples |",
+        "|---|---:|---:|---:|---:|",
+    ])
+    for phase_name, values in phase_distributions.items():
+        report_lines.append(
+            f"| {phase_name.replace('_', ' ')} | {values.get('mean')} | {values.get('median')} | "
+            f"{values.get('p95')} | {values.get('count')} |"
+        )
+    report_lines.extend([
+        "",
+        f"- Claim-verification event outcomes: {json.dumps(summary.get('claim_verification_event_status_counts', {}), ensure_ascii=False)}",
         "",
         "## Operational performance",
         "",
