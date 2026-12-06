@@ -253,5 +253,8 @@ def judge_frames_report(
         "extractor_revision": None,
         "extractor_type": "verbatim_production_report_answer",
         "extractor_type": "independent_model_answer_extraction",
+        "judge_model": judge_model_id,
+        "judge_revision": judge_revision,
+        "judge_status": "completed",
         "judge_type": "independent_model_llm_judge",
     }
