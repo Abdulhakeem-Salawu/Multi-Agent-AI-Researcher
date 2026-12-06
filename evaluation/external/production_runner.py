@@ -71,6 +71,8 @@ def _canonical_article_url(value: str) -> str:
         host = host[2:]
     path = unquote(parsed.path or "")
     if host.endswith(".wikipedia.org") and path.startswith("/wiki/"):
+        # FRAMES gold URLs and search providers can use different Wikipedia host aliases.
+        host = "wikipedia.org"
         article = " ".join(path[len("/wiki/"):].replace("_", " ").strip("/").casefold().split())
         return f"wikipedia:{host}:{article}"
     # Preserve non-Wikipedia URLs as strict host/path identifiers; they do not
@@ -483,9 +485,14 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
         if row.get("metrics", {}).get("independent_judge", {}).get("answer_verdict")
     )
     judge_failure_count = sum(
-        1 for row in completed
-        if row.get("answer_extraction", {}).get("judge_status") == "failed"
+        1 for row in rows
+        if row.get("evaluation_status") == "judge_failed"
+        or row.get("answer_extraction", {}).get("judge_status") == "failed"
     )
+    evaluator_model_ids = sorted({str(row.get("evaluator_model_id")) for row in rows if row.get("evaluator_model_id")})
+    evaluator_revisions = sorted({str(row.get("evaluator_model_revision")) for row in rows if row.get("evaluator_model_revision")})
+    evaluator_identity_consistent = len(evaluator_model_ids) <= 1 and len(evaluator_revisions) <= 1
+    evaluator_model_label = evaluator_model_ids[0] if len(evaluator_model_ids) == 1 else (", ".join(evaluator_model_ids) if evaluator_model_ids else None)
 
     phase_names = (
         "worker_start_to_research_brief",
@@ -552,8 +559,11 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
                 "faithfulness_score", "independent_judge"
             ),
             "independent_judge_verdict_counts": dict(sorted(judge_verdicts.items())),
-            "judge_model": "Qwen/Qwen3-1.7B",
-            "judge_independence": "separate checkpoint from production Qwen3.5-4B agent",
+            "judge_model": evaluator_model_label,
+            "judge_model_ids_observed": evaluator_model_ids,
+            "judge_revisions_observed": evaluator_revisions,
+            "judge_identity_consistent": evaluator_identity_consistent,
+            "judge_independence": "separate evaluator Modal container and vLLM process; same checkpoint/revision as production agent",
             "judge_failure_count": judge_failure_count,
             "judge_caveat": (
                 "LLM-judged and model-assisted, not human ground truth. Exact Match and token F1 "
@@ -600,7 +610,9 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
             "mean_claim_to_evidence_support_rate": average_field("claim_to_evidence_support_rate", "independent_judge"),
             "mean_unsupported_claim_rate": average_field("unsupported_claim_rate", "independent_judge"),
             "mean_citation_support_rate": average_field("citation_support_rate", "independent_judge"),
-            "judge_model": "Qwen/Qwen3-1.7B",
+            "judge_model": evaluator_model_label,
+            "judge_revisions_observed": evaluator_revisions,
+            "judge_identity_consistent": evaluator_identity_consistent,
             "caveat": "Automated evidence assessment; manually review a stratified sample.",
         },
         "citation_integrity_diagnostics": {
