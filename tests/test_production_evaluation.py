@@ -138,9 +138,14 @@ def test_production_summary_keeps_judge_caveat_and_category_counts() -> None:
         "metrics": scored["metrics"],
     }
     summary = summarize_production_frames_run([row])
+    row["evaluator_model_id"] = "axteam/Qwen3.5-4B-AWQ-4bit"
+    row["evaluator_model_revision"] = "immutable-evaluator-sha"
+    summary = summarize_production_frames_run([row])
     assert summary["completed_count"] == 1
+    assert summary["end_to_end_answer_metrics"]["judge_model"] == "axteam/Qwen3.5-4B-AWQ-4bit"
+    assert summary["end_to_end_answer_metrics"]["judge_identity_consistent"] is True
     assert summary["end_to_end_answer_metrics"]["exact_match"] == 1.0
-    assert summary["end_to_end_answer_metrics"]["judge_independence"] == "separate checkpoint from production Qwen3.5-4B agent"
+    assert summary["end_to_end_answer_metrics"]["judge_independence"] == "separate evaluator Modal container and vLLM process; same checkpoint/revision as production agent"
     assert summary["end_to_end_answer_metrics"]["semantic_answer_accuracy"] == 1.0
     assert summary["reasoning_type_counts"] == {"multi-hop": 1}
     assert summary["component_phase_timing_distributions_seconds"]["search_activity_window"]["mean"] == 6.0
@@ -156,6 +161,7 @@ def test_canonical_wikipedia_url_matching_is_strict_but_normalizes_common_varian
 
     assert _canonical_article_url(desktop) == _canonical_article_url(mobile)
     assert _canonical_article_url(desktop) == _canonical_article_url(www)
+    assert _canonical_article_url(desktop) == _canonical_article_url("https://www.wikipedia.org/wiki/Example_City")
     assert _canonical_article_url(desktop) != _canonical_article_url(unrelated)
     assert _canonical_article_url("https://example.com/wiki/Example_City") != _canonical_article_url(desktop)
 
