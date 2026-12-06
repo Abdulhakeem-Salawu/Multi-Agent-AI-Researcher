@@ -722,7 +722,7 @@ def execute_production_frames_batch(
     # the reference answer during the initial report-answer extraction stage.
     evaluator_model = TransformersQwen35ChatModel(
         DEFAULT_EVALUATOR_MODEL_ID,
-        revision="main",
+        revision=agent_revision_at_evaluation,
         hf_token=os.getenv("HF_TOKEN"),
         max_new_tokens=1536,
         max_input_tokens=20000,
