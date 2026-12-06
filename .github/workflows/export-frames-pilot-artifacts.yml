@@ -10,7 +10,7 @@ on:
       run_tag:
         description: Existing Modal Volume run tag to export
         required: true
-        default: "pilot-qwen35-vllm-47706422713"
+        default: "pilot-qwen35-vllm-47712264821"
 
 permissions:
   contents: read
@@ -46,7 +46,7 @@ jobs:
         run: |
           export MODAL_TOKEN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | tr -d '\r\n')"
           export MODAL_TOKEN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | tr -d '\r\n')"
-          run_tag="${{ github.event.inputs.run_tag || 'pilot-qwen35-vllm-47706422713' }}"
+          run_tag="${{ github.event.inputs.run_tag || 'pilot-qwen35-vllm-47712264821' }}"
           modal_env_args=()
           if [[ -n "${MODAL_ENVIRONMENT:-}" ]]; then
             modal_env_args+=(--env "$MODAL_ENVIRONMENT")
