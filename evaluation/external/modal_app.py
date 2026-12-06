@@ -704,7 +704,10 @@ def execute_production_frames_batch(
         repo_id=agent_model_id,
         revision="main",
     )
-    agent_revision_at_evaluation = str(agent_model_info.sha or "unknown")
+    agent_hub_main_sha_at_evaluation = str(agent_model_info.sha or "unknown")
+    # The deployed worker warmup response exposes model ID and snapshot identity,
+    # but not the immutable revision actually loaded into vLLM.
+    agent_revision_at_evaluation = "not_exposed_by_production_worker"
     evaluator_model = TransformersQwen3ChatModel(
         DEFAULT_EVALUATOR_MODEL_ID,
         revision="main",
@@ -762,6 +765,7 @@ def execute_production_frames_batch(
         k=retrieval_k,
         agent_model_id=agent_model_id,
         agent_model_revision=agent_revision_at_evaluation,
+        agent_hub_main_sha_at_evaluation=agent_hub_main_sha_at_evaluation,
         evaluator_model_id=DEFAULT_EVALUATOR_MODEL_ID,
         evaluator_model_revision=evaluator_model.resolved_revision,
         source_commit=source_commit or os.getenv("GITHUB_SHA"),
@@ -776,6 +780,25 @@ def execute_production_frames_batch(
         "selected_task_ids": result["summary"]["batch_question_ids"],
     }
     result["production_worker"] = production_warmup
+    # Add the deployed worker's live warm-up identity to the immutable run manifest.
+    run_manifest_path = output_dir / "run_manifest.json"
+    run_manifest = json.loads(run_manifest_path.read_text(encoding="utf-8"))
+    run_manifest["agent"]["production_worker_warmup"] = production_warmup
+    run_manifest["agent"]["production_worker_warmup_verified_at"] = datetime.now(timezone.utc).isoformat()
+    run_manifest["agent"]["production_deployment_source_branch"] = "feature/langgraph-foundation"
+    run_manifest["agent"]["production_deployment_commit"] = "not_exposed_by_deployed_worker"
+    run_manifest["agent"]["model_revision"] = agent_revision_at_evaluation
+    run_manifest["agent"]["hub_main_sha_at_evaluation"] = agent_hub_main_sha_at_evaluation
+    run_manifest["agent"]["revision_verification"] = (
+        "The deployed worker does not expose its resolved Hugging Face SHA. The Hub main SHA is included "
+        "as a reference only; do not treat it as the loaded production revision."
+    )
+    run_manifest["configuration_note"] = (
+        "ResearchSettings values below are read in the evaluation controller. The deployed worker's "
+        "effective search/retrieval settings are not exposed by its warm-up response and are not assumed "
+        "to be identical."
+    )
+    run_manifest_path.write_text(json.dumps(run_manifest, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
     result["configuration"] = {
         "max_queries": settings.max_queries,
         "max_results_per_query": settings.max_results_per_query,
@@ -786,9 +809,8 @@ def execute_production_frames_batch(
         "semantic_model_name": settings.semantic_model_name,
         "reranker_model_name": settings.reranker_model_name,
         "note": (
-            "These are the benchmark controller's environment defaults; the deployed worker uses "
-            "the same values from its deployment environment. The production worker's warm-up does not "
-            "expose its resolved model commit SHA, so model Hub SHA here is the Hub main revision at evaluation time."
+            "These are evaluation-controller environment values only. The deployed worker's effective "
+            "search/retrieval settings are not exposed in warmup_snapshot and are not assumed to be identical."
         ),
     }
     benchmark_volume.commit()
