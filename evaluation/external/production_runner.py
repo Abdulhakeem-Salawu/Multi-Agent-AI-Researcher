@@ -632,10 +632,37 @@ def run_production_frames_experiment(
         json.loads(input_manifest_path.read_text(encoding="utf-8"))
         if input_manifest_path.is_file() else None
     )
+    dataset_manifest = {
+        "manifest_version": "1.0",
+        "dataset_id": "frames",
+        "dataset_name": "FRAMES: Factuality, Retrieval, And reasoning MEasurement Set",
+        "dataset_split": "test",
+        "upstream_revision": (upstream_manifest or {}).get("upstream_revision"),
+        "source_path": str(source_path),
+        "source_sha256": _sha256(source_path),
+        "record_count": len(records),
+        "unique_question_id_count": len({item.task_id for item in records}),
+        "records": [
+            {
+                "question_id": item.task_id,
+                "question": item.question,
+                "reference_answer": item.reference_answer,
+                "relevant_article_urls": (item.annotations or {}).get("relevant_article_urls", []),
+                "reasoning_types": (item.annotations or {}).get("reasoning_types", []),
+            }
+            for item in records
+        ],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "source_file_modified": False,
+    }
+    (destination / "dataset_manifest.json").write_text(
+        json.dumps(dataset_manifest, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8"
+    )
     manifest = {
         "dataset_id": "frames",
         "dataset_split": "test",
         "dataset_record_count": len(records),
+        "dataset_manifest_path": str(destination / "dataset_manifest.json"),
         "selected_task_ids": [item.task_id for item in selected],
         "sample_strategy": "complete_split_contiguous_original_order",
         "sample_seed": seed,
