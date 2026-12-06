@@ -224,7 +224,7 @@ def judge_frames_report(
 
     return {
         "predicted_answer": predicted_answer.strip(),
-        "answer_extraction_reason": str(extraction_result.get("reason") or ""),
+        "answer_extraction_reason": "Copied verbatim from the production report answer field.",
         "judgment": {
             "answer_verdict": verdict,
             "answer_reason": str(result.get("answer_reason") or ""),
@@ -252,7 +252,6 @@ def judge_frames_report(
         "extractor_model": None,
         "extractor_revision": None,
         "extractor_type": "verbatim_production_report_answer",
-        "extractor_type": "independent_model_answer_extraction",
         "judge_model": judge_model_id,
         "judge_revision": judge_revision,
         "judge_status": "completed",
