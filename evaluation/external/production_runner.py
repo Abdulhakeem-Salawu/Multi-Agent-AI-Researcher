@@ -70,7 +70,7 @@ def _canonical_article_url(value: str) -> str:
     if host.startswith("m.") and host.endswith(".wikipedia.org"):
         host = host[2:]
     path = unquote(parsed.path or "")
-    if host.endswith(".wikipedia.org") and path.startswith("/wiki/"):
+    if (host == "wikipedia.org" or host.endswith(".wikipedia.org")) and path.startswith("/wiki/"):
         # FRAMES gold URLs and search providers can use different Wikipedia host aliases.
         host = "wikipedia.org"
         article = " ".join(path[len("/wiki/"):].replace("_", " ").strip("/").casefold().split())
