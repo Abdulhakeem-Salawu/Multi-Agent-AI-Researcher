@@ -36,7 +36,7 @@ def _parse_json(raw: str) -> dict[str, Any]:
                 "Independent evaluator returned malformed JSON and automatic repair failed."
             ) from repair_error
         if not isinstance(parsed, dict):
-            raise ValueError(
+            raise TypeError(
                 "Independent evaluator JSON repair did not produce an object."
             ) from original_error
     if not isinstance(parsed, dict):
