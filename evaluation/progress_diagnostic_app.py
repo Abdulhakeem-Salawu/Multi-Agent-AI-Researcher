@@ -151,9 +151,18 @@ def inspect_progress() -> dict[str, Any]:
         reverse=True,
     )
     recent_requests = sorted(rows, key=lambda row: row["updated_at"] or "", reverse=True)
+    request_status_counts = {}
+    request_stage_counts = {}
+    for request in recent_requests:
+        status = str(request.get("status") or "unknown")
+        stage = str(request.get("stage") or "unknown")
+        request_status_counts[status] = request_status_counts.get(status, 0) + 1
+        request_stage_counts[stage] = request_stage_counts.get(stage, 0) + 1
     return {
         "captured_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
         "matching_request_count": len(rows),
+        "request_status_counts": request_status_counts,
+        "request_stage_counts": request_stage_counts,
         "requests_with_model_identity": sum(bool(row.get("production_model")) for row in recent_requests),
         "requests_with_token_usage": sum(bool(row.get("production_model_usage")) for row in recent_requests),
         "requests_with_cost_estimate": sum(bool(row.get("production_model_cost")) for row in recent_requests),
