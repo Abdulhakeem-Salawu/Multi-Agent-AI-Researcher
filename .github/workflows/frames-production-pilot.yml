@@ -6,6 +6,9 @@ on:
       - evaluation/production-frames-baseline
     paths:
       - .github/workflows/frames-production-pilot.yml
+      - evaluation/external/modal_app.py
+      - evaluation/external/production_runner.py
+      - evaluation/external/production_judge.py
   workflow_dispatch:
 
 permissions:
