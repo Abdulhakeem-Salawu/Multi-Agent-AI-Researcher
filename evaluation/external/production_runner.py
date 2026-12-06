@@ -456,6 +456,7 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
         ]
         category_metrics[category] = {
             "completed_question_count": len(category_rows),
+            "reference_scored_count": len(exact),
             "exact_match": _average(exact),
             "token_f1": _average(token_f1),
             "semantic_answer_accuracy": _average([
@@ -463,6 +464,9 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
                 for row in semantic_rows
             ]),
             "semantic_judged_count": len(semantic_rows),
+            "semantic_judge_coverage_rate": (
+                round(len(semantic_rows) / len(category_rows), 6) if category_rows else None
+            ),
         }
 
     report_reviews: dict[str, float | None] = {}
@@ -542,6 +546,34 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
         "end_to_end_answer_metrics": {
             "exact_match": average_field("exact_match"),
             "token_f1": average_field("token_f1"),
+            "reference_scored_count": sum(
+                1 for row in completed
+                if isinstance(row.get("metrics", {}).get("end_to_end_answer", {}).get("exact_match"), (int, float))
+            ),
+            "semantic_judged_count": sum(
+                1 for row in completed
+                if row.get("metrics", {}).get("independent_judge", {}).get("answer_verdict")
+                in {"correct", "partial", "incorrect", "unanswerable", "ambiguous"}
+            ),
+            "semantic_judge_coverage_rate": (
+                round(
+                    sum(
+                        1 for row in completed
+                        if row.get("metrics", {}).get("independent_judge", {}).get("answer_verdict")
+                        in {"correct", "partial", "incorrect", "unanswerable", "ambiguous"}
+                    ) / len(completed),
+                    6,
+                )
+                if completed else None
+            ),
+            "factual_correctness_judged_count": sum(
+                1 for row in completed
+                if isinstance(row.get("metrics", {}).get("independent_judge", {}).get("factual_correctness_score"), (int, float))
+            ),
+            "faithfulness_judged_count": sum(
+                1 for row in completed
+                if isinstance(row.get("metrics", {}).get("independent_judge", {}).get("faithfulness_score"), (int, float))
+            ),
             "semantic_answer_accuracy": _average([
                 1.0 if row["metrics"]["independent_judge"]["answer_verdict"] == "correct" else 0.0
                 for row in completed
