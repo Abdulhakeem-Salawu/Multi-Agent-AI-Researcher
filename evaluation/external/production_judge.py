@@ -60,11 +60,33 @@ def judge_frames_report(
             "agent_lexical_status": claim.get("status"),
         })
 
-    # This reference answer is available only to the evaluator after the production
-    # report is complete. It is never passed to the research graph or search agents.
-    payload = {
+    # Stage 1: gold-blind extraction. The reference answer is not in this payload.
+    extraction_payload = {
+        "question": item.question,
+        "generated_report": str(report.get("answer") or "")[:18000],
+    }
+    extraction_prompt = (
+        "Extract the direct answer from this completed report. Return JSON only with "
+        "predicted_answer (string) and reason (string). Use only information explicitly present "
+        "in the report. Do not solve the question using outside knowledge, add missing facts or "
+        "invent qualifiers. Return an empty string if the report does not state an answer."
+    )
+    extraction_result = _parse_json(
+        judge.complete(
+            extraction_prompt,
+            json.dumps(extraction_payload, ensure_ascii=False),
+            temperature=0.0,
+        )
+    )
+    predicted_answer = extraction_result.get("predicted_answer")
+    if not isinstance(predicted_answer, str):
+        raise TypeError("Independent answer extractor predicted_answer must be a string.")
+
+    # Stage 2: the gold answer is supplied only after the extracted answer is frozen.
+    evaluation_payload = {
         "question": item.question,
         "reference_answer": item.reference_answer,
+        "predicted_answer_extracted_without_gold": predicted_answer,
         "generated_report": str(report.get("answer") or "")[:18000],
         "generated_claims": claims[:30],
         "sources_and_retrieved_excerpts": sources[:12],
@@ -79,33 +101,35 @@ def judge_frames_report(
             if isinstance(row, dict)
         ],
     }
-
-    system_prompt = (
-        "You are an independent evaluator of a completed research report. The report was generated "
-        "before you saw the reference answer. Evaluate only the supplied report and retrieved excerpts. "
-        "Do not solve the question independently using outside knowledge. Do not assume the agent's "
-        "verification labels are correct. Return one JSON object only with these keys: "
-        "predicted_answer (string), answer_verdict (correct|partial|incorrect|unanswerable|ambiguous), "
-        "answer_reason (string), factual_correctness_score (integer 0-4), "
-        "faithfulness_score (integer 0-4), faithfulness_reason (string), "
-        "citation_claim_reviews (array). Each citation_claim_reviews item must contain claim_id, "
-        "verdict (supported|contradicted|insufficient_evidence|uncited), cited_source_ids (array), "
-        "reason (string), and evidence_quote (exact quote from a supplied excerpt or empty string). "
-        "Only use supported when a supplied excerpt directly supports the claim with its qualifiers. "
-        "Use insufficient_evidence when excerpts do not establish the claim. Do not award support for "
-        "topical similarity. Factual correctness scoring: 4 fully correct, 3 mostly correct with minor "
+    scoring_prompt = (
+        "You are an independent evaluator of a completed research report. The report and extracted "
+        "answer were produced before you saw the reference answer. Do not change predicted_answer_extracted_without_gold. "
+        "Compare it with the reference answer, accepting equivalent wording but preserving material "
+        "qualifiers, dates, names and units. Do not solve the question from outside knowledge. "
+        "Also assess every report claim using only the supplied retrieved-source excerpts. Do not "
+        "assume the agent's verification labels are correct. Return JSON only with: "
+        "answer_verdict (correct|partial|incorrect|unanswerable|ambiguous), answer_reason, "
+        "factual_correctness_score (integer 0-4), faithfulness_score (integer 0-4), "
+        "faithfulness_reason, citation_claim_reviews (array). Each claim review must contain "
+        "claim_id, verdict (supported|contradicted|insufficient_evidence|uncited), "
+        "cited_source_ids (array), reason, and evidence_quote (exact substring from supplied excerpt "
+        "or empty string). Only use supported if an excerpt from a cited source directly supports "
+        "the claim with its material qualifiers. Use uncited when no source is cited; use "
+        "insufficient_evidence when supplied excerpts do not establish the claim. Do not award "
+        "support for topical similarity. Factual score: 4 fully correct, 3 mostly correct/minor "
         "omission, 2 materially incomplete or mixed, 1 mostly incorrect, 0 incorrect/unanswerable. "
-        "Faithfulness scoring: 4 all material claims directly grounded, 3 mostly grounded, 2 mixed, "
-        "1 mostly unsupported, 0 fundamentally ungrounded. Extract the answer from the generated report "
-        "only; do not add facts that are absent from it."
+        "Faithfulness score: 4 all material claims grounded, 3 mostly grounded, 2 mixed, "
+        "1 mostly unsupported, 0 fundamentally ungrounded. Include every generated claim ID once."
     )
-    raw = judge.complete(system_prompt, json.dumps(payload, ensure_ascii=False), temperature=0.0)
-    result = _parse_json(raw)
+    result = _parse_json(
+        judge.complete(
+            scoring_prompt,
+            json.dumps(evaluation_payload, ensure_ascii=False),
+            temperature=0.0,
+        )
+    )
 
-    predicted_answer = result.get("predicted_answer")
     verdict = result.get("answer_verdict")
-    if not isinstance(predicted_answer, str):
-        raise TypeError("Independent evaluator predicted_answer must be a string.")
     if verdict not in {"correct", "partial", "incorrect", "unanswerable", "ambiguous"}:
         raise ValueError("Independent evaluator returned an unknown answer_verdict.")
 
@@ -148,6 +172,7 @@ def judge_frames_report(
 
     return {
         "predicted_answer": predicted_answer.strip(),
+        "answer_extraction_reason": str(extraction_result.get("reason") or ""),
         "judgment": {
             "answer_verdict": verdict,
             "answer_reason": str(result.get("answer_reason") or ""),
