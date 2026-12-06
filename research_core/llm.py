@@ -9,7 +9,6 @@ from typing import Any, Protocol
 
 import httpx
 
-
 _ModelUsageRecorder = Callable[[dict[str, Any]], None]
 _model_usage_recorder: ContextVar[_ModelUsageRecorder | None] = ContextVar(
     "research_model_usage_recorder",
