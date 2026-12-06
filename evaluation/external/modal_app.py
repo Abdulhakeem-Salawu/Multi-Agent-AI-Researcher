@@ -954,6 +954,60 @@ def execute_production_frames_batch(
     return result
 
 
+@app.function(
+    image=image,
+    volumes={str(VOLUME_ROOT): benchmark_volume},
+    cpu=2,
+    memory=8192,
+    timeout=10 * 60,
+)
+def read_saved_production_frames_artifacts(run_tag: str) -> dict[str, str]:
+    """Read an existing FRAMES run from the persistent volume without rerunning research."""
+    selected_tag = safe_run_tag(run_tag)
+    benchmark_volume.reload()
+    output_dir = RUNS_ROOT / "frames" / selected_tag
+    required_files = ("predictions.jsonl", "summary.json", "run_manifest.json")
+    payload: dict[str, str] = {}
+    for filename in required_files:
+        path = output_dir / filename
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"Saved FRAMES run {selected_tag!r} is missing required file {filename!r}."
+            )
+        payload[filename] = path.read_text(encoding="utf-8")
+    return payload
+
+
+@app.local_entrypoint()
+def export_frames_pilot_artifacts(
+    run_tag: str = "pilot-qwen35-vllm-47706422713",
+    output_dir: str = "frames-pilot-artifacts",
+) -> None:
+    """Export a completed Modal-volume FRAMES run to the caller's local workspace."""
+    import hashlib
+
+    selected_tag = safe_run_tag(run_tag)
+    payload = read_saved_production_frames_artifacts.remote(selected_tag)
+    destination = Path(output_dir) / selected_tag
+    destination.mkdir(parents=True, exist_ok=True)
+    manifest = []
+    for filename, file_content in payload.items():
+        target = destination / filename
+        target.write_text(file_content, encoding="utf-8")
+        manifest.append({
+            "file": filename,
+            "size_bytes": target.stat().st_size,
+            "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+        })
+    print(json.dumps({
+        "status": "exported",
+        "run_tag": selected_tag,
+        "output_dir": str(destination),
+        "files": manifest,
+        "research_reexecuted": False,
+    }, indent=2), flush=True)
+
+
 @app.local_entrypoint()
 def run_production_frames_batch(
     limit: int = 3,
