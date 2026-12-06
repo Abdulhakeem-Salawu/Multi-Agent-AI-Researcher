@@ -149,6 +149,7 @@ def test_production_summary_keeps_judge_caveat_and_category_counts() -> None:
     assert summary["end_to_end_answer_metrics"]["semantic_answer_accuracy"] == 1.0
     assert summary["reasoning_type_counts"] == {"multi-hop": 1}
     assert summary["component_phase_timing_distributions_seconds"]["search_activity_window"]["mean"] == 6.0
+    assert summary["retrieval_metrics_at_k"]["final_selected_at_10"]["recall_at_k"] == 1.0
     assert summary["claim_verification_event_status_counts"] == {"supported": 2, "unsupported": 1}
 
 
