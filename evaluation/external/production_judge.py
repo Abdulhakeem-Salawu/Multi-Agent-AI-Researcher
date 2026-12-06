@@ -14,8 +14,8 @@ class JudgeModel(Protocol):
 def _parse_json(raw: str) -> dict[str, Any]:
     value = raw.strip()
     if value.startswith("```"):
-        value = re.sub(r"^```(?:json)?s*", "", value, flags=re.IGNORECASE)
-        value = re.sub(r"s*```$", "", value)
+        value = re.sub(r"^```(?:json)?\s*", "", value, flags=re.IGNORECASE)
+        value = re.sub(r"\s*```$", "", value)
     start, end = value.find("{"), value.rfind("}")
     if start < 0 or end <= start:
         raise ValueError("Independent evaluator returned no JSON object.")
@@ -48,6 +48,11 @@ def judge_frames_report(
             "published_date": source.get("published_date"),
             "retrieved_excerpt": str(source.get("retrieved_excerpt") or "")[:3500],
         })
+
+    excerpt_by_source = {
+        source["source_id"]: source["retrieved_excerpt"]
+        for source in sources if source.get("source_id")
+    }
 
     claims = []
     for index, claim in enumerate(report.get("claims") or [], start=1):
@@ -161,14 +166,34 @@ def judge_frames_report(
         evidence_quote = review.get("evidence_quote") or ""
         if not isinstance(evidence_quote, str):
             raise TypeError(f"Independent evaluator evidence_quote must be text for {claim_id}.")
+        reason = str(review.get("reason") or "")
+        if review_verdict == "supported":
+            valid_cited_ids = [source_id for source_id in cited_ids if source_id in excerpt_by_source]
+            normalized_quote = _normalise_excerpt(evidence_quote)
+            exact_quote_found = bool(normalized_quote) and any(
+                normalized_quote in _normalise_excerpt(excerpt_by_source[source_id])
+                for source_id in valid_cited_ids
+            )
+            if not valid_cited_ids or not exact_quote_found:
+                review_verdict = "insufficient_evidence"
+                reason = (
+                    reason + " Independent validation downgraded support because no exact quote "
+                    "from a cited retrieved-source excerpt could be verified."
+                ).strip()
         cleaned_reviews.append({
             "claim_id": claim_id,
             "verdict": review_verdict,
             "cited_source_ids": cited_ids,
-            "reason": str(review.get("reason") or ""),
+            "reason": reason,
             "evidence_quote": evidence_quote,
         })
         seen.add(claim_id)
+
+    cited_claims = [row for row in cleaned_reviews if row["cited_source_ids"]]
+    supported_cited_claims = [row for row in cited_claims if row["verdict"] == "supported"]
+    citation_support_rate = (
+        len(supported_cited_claims) / len(cited_claims) if cited_claims else None
+    )
 
     return {
         "predicted_answer": predicted_answer.strip(),
@@ -183,6 +208,11 @@ def judge_frames_report(
             "claims_expected_for_judgment": len(claims),
             "claims_judged": len(cleaned_reviews),
             "unjudged_claim_ids": sorted(expected_claim_ids - seen),
+            "cited_claim_count": len(cited_claims),
+            "supported_cited_claim_count": len(supported_cited_claims),
+            "citation_support_rate": (
+                round(citation_support_rate, 6) if citation_support_rate is not None else None
+            ),
             "judge_model": judge_model_id,
             "judge_revision": judge_revision,
             "judge_type": "independent_model_llm_judge",
