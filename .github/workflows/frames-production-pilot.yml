@@ -1,6 +1,10 @@
 name: FRAMES production pilot
 
 on:
+  push:
+    branches: ["evaluation/production-frames-baseline"]
+    paths:
+      - ".github/workflows/frames-production-pilot.yml"
   workflow_dispatch:
 
 permissions:
