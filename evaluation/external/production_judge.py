@@ -11,6 +11,10 @@ class JudgeModel(Protocol):
     def complete(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str: ...
 
 
+def _normalise_excerpt(value: str) -> str:
+    return " ".join(value.casefold().split())
+
+
 def _parse_json(raw: str) -> dict[str, Any]:
     value = raw.strip()
     if value.startswith("```"):
