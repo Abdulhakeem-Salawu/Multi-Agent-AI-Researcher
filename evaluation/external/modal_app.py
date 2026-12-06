@@ -693,6 +693,7 @@ def execute_production_frames_batch(
         )
 
     from huggingface_hub import HfApi
+
     from research_agent.dependencies import ResearchSettings
     from research_core.llm import TransformersQwen3ChatModel
 
