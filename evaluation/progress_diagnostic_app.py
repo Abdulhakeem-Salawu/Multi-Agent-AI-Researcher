@@ -48,6 +48,10 @@ def inspect_progress() -> dict[str, Any]:
                 if isinstance(event, dict) and event.get("type")
             ],
             "timings": value.get("timings") or {},
+            "worker_runtime": value.get("worker_runtime") or {},
+            "production_model": value.get("production_model"),
+            "production_model_usage": value.get("production_model_usage"),
+            "production_model_cost": value.get("production_model_cost"),
         })
     pilot_dirs = []
     frames_runs = VOLUME_ROOT / "runs" / "frames"
