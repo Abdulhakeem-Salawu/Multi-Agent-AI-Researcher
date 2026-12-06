@@ -1,5 +1,6 @@
 name: FRAMES production pilot
 
+# Re-trigger the bounded three-question validation pilot after evaluator and reporting fixes.
 on:
   push:
     branches: ["evaluation/production-frames-baseline"]
