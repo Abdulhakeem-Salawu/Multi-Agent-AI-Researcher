@@ -91,12 +91,21 @@ def inspect_progress() -> dict[str, Any]:
                                     production_model = metrics.get("production_model") or {}
                                     production_usage = metrics.get("production_model_usage") or {}
                                     production_cost = metrics.get("production_model_cost") or {}
+                                    answer_metrics = metrics.get("end_to_end_answer") or {}
+                                    judge_metrics = metrics.get("independent_judge") or {}
                                     extraction = row.get("answer_extraction") or {}
                                     evaluator_usage = extraction.get("judge_usage") or {}
                                     prediction_rows.append({
                                         "task_id": row.get("task_id"),
                                         "status": row.get("status"),
                                         "evaluation_status": row.get("evaluation_status"),
+                                        "exact_match": answer_metrics.get("exact_match"),
+                                        "token_f1": answer_metrics.get("token_f1"),
+                                        "answer_verdict": judge_metrics.get("answer_verdict"),
+                                        "factual_correctness_score": judge_metrics.get("factual_correctness_score"),
+                                        "faithfulness_score": judge_metrics.get("faithfulness_score"),
+                                        "claim_to_evidence_support_rate": judge_metrics.get("claim_to_evidence_support_rate"),
+                                        "unsupported_claim_rate": judge_metrics.get("unsupported_claim_rate"),
                                         "agent_model_id": (
                                             production_model.get("model_id") or row.get("agent_model_id")
                                         ),
@@ -120,6 +129,8 @@ def inspect_progress() -> dict[str, Any]:
                                             evaluator_usage.get("model_id") or row.get("evaluator_model_id")
                                         ),
                                         "evaluator_model_revision": evaluator_usage.get("model_revision"),
+                                        "evaluator_prompt_tokens": evaluator_usage.get("prompt_tokens"),
+                                        "evaluator_completion_tokens": evaluator_usage.get("completion_tokens"),
                                         "evaluator_total_tokens": evaluator_usage.get("total_tokens"),
                                         "evaluator_usage_status": evaluator_usage.get("usage_status"),
                                         "predicted_answer_present": bool(row.get("predicted_answer")),
