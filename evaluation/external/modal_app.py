@@ -487,7 +487,7 @@ def execute_external_benchmark(
         manifest_dir = RUNS_ROOT / "frames"
         manifest_dir.mkdir(parents=True, exist_ok=True)
         manifest_output = manifest_dir / "dataset_manifest.json"
-        manifest_output.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
+        manifest_output.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         benchmark_volume.commit()
         return {
             "status": "verified",
