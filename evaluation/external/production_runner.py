@@ -7,10 +7,10 @@ import re
 import time
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean
-from collections.abc import Callable
 from typing import Any
 
 from .models import ExternalBenchmarkItem
@@ -145,7 +145,7 @@ def score_frames_production_report(
         ),
         "search_warning_count": search_warnings,
         "unique_search_query_count": len({query.casefold() for query in search_queries}),
-        "repeated_search_query_count": len(search_queries) - len(set(query.casefold() for query in search_queries)),
+        "repeated_search_query_count": len(search_queries) - len({query.casefold() for query in search_queries}),
         "retrieved_unique_url_count": len(raw_search_urls),
         "final_ranked_evidence_count": len(evidence_ranked_urls),
         "interpretation": (
@@ -752,7 +752,7 @@ def run_production_frames_experiment(
                     extraction = extract_answer(item, report)
                     if not isinstance(extraction, dict):
                         raise TypeError("Evaluator callback must return a dictionary.")
-                except Exception as judge_error:
+                except Exception as judge_error:  # noqa: BLE001 - preserve successful agent output when judge fails.
                     extraction = {
                         "predicted_answer": "",
                         "judge_status": "failed",
@@ -799,7 +799,7 @@ def run_production_frames_experiment(
                     "progress_events": events,
                     "worker_timings": timings,
                 })
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - record the failed case and continue the batch.
                 error_type = type(exc).__name__
                 message = str(exc)
                 lowered = f"{error_type} {message}".lower()
