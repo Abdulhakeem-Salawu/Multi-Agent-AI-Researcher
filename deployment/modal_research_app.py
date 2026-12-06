@@ -182,7 +182,7 @@ def _estimate_modal_compute_cost(active_container_seconds: float) -> dict[str, A
     """Estimate allocated Modal compute cost for the measured request interval."""
     if active_container_seconds < 0:
         return None
-    gpu_rate = float(os.getenv("MODAL_L4_GPU_USD_PER_SECOND", "0.000222"))
+    gpu_rate = float(os.getenv("MODAL_L4_GPU_USD_PER_SECOND", "0.000206"))
     cpu_rate = float(os.getenv("MODAL_CPU_USD_PER_CORE_SECOND", "0.0000131"))
     memory_rate = float(os.getenv("MODAL_MEMORY_USD_PER_GIB_SECOND", "0.00000222"))
     cpu_cores = float(os.getenv("MODAL_RESEARCH_REQUESTED_CPU_CORES", "8"))
@@ -199,6 +199,7 @@ def _estimate_modal_compute_cost(active_container_seconds: float) -> dict[str, A
     estimate.update({
         "pricing_source": "https://modal.com/pricing",
         "pricing_snapshot_date": "2026-12-06",
+        "estimate_status": "estimated_lower_bound",
         "exclusions": [
             "queue and scheduler delay",
             "container/image startup before the worker method",
