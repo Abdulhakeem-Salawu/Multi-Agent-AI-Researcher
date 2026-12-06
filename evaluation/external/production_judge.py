@@ -82,7 +82,7 @@ def _fallback_report_answer_span(raw_answer: str, question: str) -> tuple[str, s
     ))
     for anchor_pattern in anchor_patterns:
         for match in reversed(candidates):
-            sentence = re.sub(r"^(?:[-*]\\s+)+", "", match.group(0).strip())
+            sentence = re.sub(r"^(?:[-*]\s+)+", "", match.group(0).strip())
             if not sentence or not re.search(anchor_pattern, sentence, flags=re.IGNORECASE):
                 continue
             if sentence in raw_answer:
