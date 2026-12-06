@@ -123,6 +123,13 @@ def test_production_report_scorecard_separates_gold_scores_from_diagnostics() ->
 
 def test_production_summary_keeps_judge_caveat_and_category_counts() -> None:
     scored = score_frames_production_report(make_item(), make_execution())
+    scored["metrics"]["operational_diagnostics"] = {
+        "component_phase_timings_seconds": {
+            "worker_start_to_research_brief": 2.0,
+            "search_activity_window": 6.0,
+        },
+        "claim_verification_event_status_counts": {"supported": 2, "unsupported": 1},
+    }
     row = {
         "dataset_id": "frames",
         "task_id": "1",
@@ -136,6 +143,8 @@ def test_production_summary_keeps_judge_caveat_and_category_counts() -> None:
     assert summary["end_to_end_answer_metrics"]["judge_independence"] == "separate checkpoint from production Qwen3.5-4B agent"
     assert summary["end_to_end_answer_metrics"]["semantic_answer_accuracy"] == 1.0
     assert summary["reasoning_type_counts"] == {"multi-hop": 1}
+    assert summary["component_phase_timing_distributions_seconds"]["search_activity_window"]["mean"] == 6.0
+    assert summary["claim_verification_event_status_counts"] == {"supported": 2, "unsupported": 1}
 
 
 
