@@ -656,7 +656,7 @@ def run_production_frames_experiment(
         "source_file_modified": False,
     }
     (destination / "dataset_manifest.json").write_text(
-        json.dumps(dataset_manifest, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8"
+        json.dumps(dataset_manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     manifest = {
         "dataset_id": "frames",
@@ -723,7 +723,7 @@ def run_production_frames_experiment(
         },
         "status": "running",
     }
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     with predictions_path.open("w", encoding="utf-8") as output:
         for item in selected:
@@ -818,7 +818,7 @@ def run_production_frames_experiment(
                     "total_wall_seconds_including_modal_queue": round(time.perf_counter() - started, 3),
                 })
             row["finished_at"] = datetime.now(timezone.utc).isoformat()
-            output.write(json.dumps(row, ensure_ascii=False) + "\\n")
+            output.write(json.dumps(row, ensure_ascii=False) + "\n")
             output.flush()
 
     with predictions_path.open("r", encoding="utf-8") as handle:
@@ -879,7 +879,7 @@ def run_production_frames_experiment(
     }
     summary["source_manifest_sha256"] = manifest["input_sha256"]
     summary["batch_question_ids"] = manifest["selected_task_ids"]
-    summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
+    summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     manifest.update({
         "finished_at": datetime.now(timezone.utc).isoformat(),
         "status": "completed" if not summary["failed_count"] else "completed_with_failures",
@@ -888,7 +888,7 @@ def run_production_frames_experiment(
         "predictions_path": str(predictions_path),
         "summary_path": str(summary_path),
     })
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return {
         "status": manifest["status"],
         "summary": summary,
