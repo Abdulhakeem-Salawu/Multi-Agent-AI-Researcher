@@ -67,7 +67,7 @@ def _fallback_report_answer_span(raw_answer: str, question: str) -> tuple[str, s
     elif re.search(r"\\byears?\\b|\\bearlier\\b|\\blater\\b|\\bhow many\\b", question_lower):
         # Prefer a sentence that actually addresses the number of years; use
         # generic calculation/difference language only as a last resort.
-        anchor_patterns = (r"\\byears?\\b", r"\\bdifference\\b|\\bcalculation\\b")
+        anchor_patterns = (r"\\byears\\b", r"\\bdifference\\b|\\bcalculation\\b")
     else:
         anchor_patterns = ()
 
