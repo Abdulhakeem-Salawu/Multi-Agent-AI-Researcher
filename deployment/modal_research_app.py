@@ -19,6 +19,7 @@ from research_agent.activity import graph_activity_events
 from research_agent.dependencies import build_default_dependencies
 from research_agent.graph import build_research_graph
 from research_agent.modal_service import create_modal_research_api
+from research_core.costs import estimate_modal_compute_cost
 from research_core.llm import ModelUsageAccumulator, OpenAICompatibleChatModel, bind_model_usage_recorder
 from research_core.retrieval import (
     SentenceTransformerCrossEncoder,
@@ -177,45 +178,26 @@ def _start_retrieval_models(dependencies):
 
 
 def _estimate_modal_compute_cost(active_container_seconds: float) -> dict[str, Any] | None:
-    """Estimate allocated Modal compute cost for the measured request interval.
-
-    This is a per-request allocation estimate, not an invoice reconciliation. It uses
-    the worker's requested L4/CPU/memory resources and excludes queueing, image/container
-    startup before the worker method, post-request idle time, volume storage and egress.
-    """
+    """Estimate allocated Modal compute cost for the measured request interval."""
     if active_container_seconds < 0:
         return None
-    seconds = round(float(active_container_seconds), 3)
     gpu_rate = float(os.getenv("MODAL_L4_GPU_USD_PER_SECOND", "0.000222"))
     cpu_rate = float(os.getenv("MODAL_CPU_USD_PER_CORE_SECOND", "0.0000131"))
     memory_rate = float(os.getenv("MODAL_MEMORY_USD_PER_GIB_SECOND", "0.00000222"))
     cpu_cores = float(os.getenv("MODAL_RESEARCH_REQUESTED_CPU_CORES", "8"))
     memory_gib = float(os.getenv("MODAL_RESEARCH_REQUESTED_MEMORY_GIB", "32"))
-    gpu_cost = seconds * gpu_rate
-    cpu_cost = seconds * cpu_cores * cpu_rate
-    memory_cost = seconds * memory_gib * memory_rate
-    return {
-        "estimate_status": "estimated",
-        "currency": "USD",
-        "active_container_seconds": seconds,
-        "gpu": "NVIDIA L4",
-        "gpu_cost_usd": round(gpu_cost, 8),
-        "cpu_requested_physical_cores": cpu_cores,
-        "cpu_cost_usd": round(cpu_cost, 8),
-        "memory_requested_gib": memory_gib,
-        "memory_cost_usd": round(memory_cost, 8),
-        "estimated_total_compute_cost_usd": round(gpu_cost + cpu_cost + memory_cost, 8),
-        "pricing_rates_usd_per_second": {
-            "l4_gpu": gpu_rate,
-            "physical_cpu_core": cpu_rate,
-            "memory_gib": memory_rate,
-        },
+    estimate = estimate_modal_compute_cost(
+        active_container_seconds,
+        gpu="NVIDIA L4",
+        gpu_usd_per_second=gpu_rate,
+        requested_cpu_physical_cores=cpu_cores,
+        cpu_usd_per_core_second=cpu_rate,
+        requested_memory_gib=memory_gib,
+        memory_usd_per_gib_second=memory_rate,
+    )
+    estimate.update({
         "pricing_source": "https://modal.com/pricing",
         "pricing_snapshot_date": "2026-12-06",
-        "cost_basis": (
-            "Requested worker resources multiplied by measured snapshot-wake plus worker-execution "
-            "seconds. This is an allocation estimate, not invoice-exact billing."
-        ),
         "exclusions": [
             "queue and scheduler delay",
             "container/image startup before the worker method",
@@ -225,7 +207,8 @@ def _estimate_modal_compute_cost(active_container_seconds: float) -> dict[str, A
             "GCP API and other application services",
             "workspace credits, taxes or negotiated discounts",
         ],
-    }
+    })
+    return estimate
 
 
 def _record_progress(
