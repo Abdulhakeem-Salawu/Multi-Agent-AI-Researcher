@@ -33,7 +33,15 @@ def make_execution() -> dict:
             "predicted_answer": "Example City",
             "extractor_model": "independent-judge",
             "extractor_type": "independent_model_answer_extraction",
-            "judge_type": "custom_llm_judge",
+            "judge_type": "independent_model_llm_judge",
+            "judgment": {
+                "answer_verdict": "correct",
+                "factual_correctness_score": 4,
+                "faithfulness_score": 4,
+                "citation_claim_reviews": [
+                    {"claim_id": "claim-1", "verdict": "supported", "reason": "Direct quote support."}
+                ],
+            },
         },
         "report": {
             "answer": "The capital is Example City [S1].",
@@ -47,7 +55,7 @@ def make_execution() -> dict:
             "research_brief": {"facets": [{"facet_id": "f1"}]},
             "query_plan": ["Exampleland capital"],
             "facet_coverage": [{"status": "covered"}],
-            "claims": [{"claim": "Example City is the capital."}],
+            "claims": [{"claim_id": "claim-1", "claim": "Example City is the capital.", "cited_sources": ["S1"]}],
             "claim_verifications": [
                 {
                     "status": "supported",
@@ -96,7 +104,9 @@ def test_production_report_scorecard_separates_gold_scores_from_diagnostics() ->
     assert metrics["planning_diagnostics"]["reported_facet_coverage_rate"] == 1.0
     assert metrics["citation_integrity"]["citation_id_precision"] == 1.0
     assert metrics["claim_verification_diagnostics"]["exact_quote_match_rate_against_report_excerpts"] == 1.0
-    assert "not gold" in metrics["claim_verification_diagnostics"]["interpretation"]
+    assert "does not supply gold" in metrics["claim_verification_diagnostics"]["interpretation"]
+    assert metrics["independent_judge"]["answer_verdict"] == "correct"
+    assert metrics["independent_judge"]["claim_to_evidence_support_rate"] == 1.0
 
 
 def test_production_summary_keeps_judge_caveat_and_category_counts() -> None:
@@ -111,5 +121,6 @@ def test_production_summary_keeps_judge_caveat_and_category_counts() -> None:
     summary = summarize_production_frames_run([row])
     assert summary["completed_count"] == 1
     assert summary["end_to_end_answer_metrics"]["exact_match"] == 1.0
-    assert summary["end_to_end_answer_metrics"]["evaluator_independence"] == "not_independent_same_model_as_agent"
+    assert summary["end_to_end_answer_metrics"]["judge_independence"] == "separate checkpoint from production Qwen3.5-4B agent"
+    assert summary["end_to_end_answer_metrics"]["semantic_answer_accuracy"] == 1.0
     assert summary["reasoning_type_counts"] == {"multi-hop": 1}
