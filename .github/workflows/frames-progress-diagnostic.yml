@@ -34,7 +34,7 @@ jobs:
           export MODAL_TOKEN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | tr -d '\r\n')"
           export MODAL_TOKEN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | tr -d '\r\n')"
           modal_env_args=()
-          if [[ -n "\${MODAL_ENVIRONMENT}" ]]; then
+          if [[ -n "${MODAL_ENVIRONMENT}" ]]; then
             modal_env_args+=(--env "$MODAL_ENVIRONMENT")
           fi
-          modal run "\${modal_env_args[@]}" -m evaluation.external.progress_diagnostic_app
+          modal run "${modal_env_args[@]}" -m evaluation.external.progress_diagnostic_app
