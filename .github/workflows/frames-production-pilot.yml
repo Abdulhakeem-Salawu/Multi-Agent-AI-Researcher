@@ -58,7 +58,7 @@ jobs:
           args=(
             --limit 3
             --offset 0
-            --run-tag "pilot-${GITHUB_RUN_ID}"
+            --run-tag "pilot-qwen35-${GITHUB_RUN_ID}"
             --source-commit "$GITHUB_SHA"
             --seed 42
             --retrieval-k 10
