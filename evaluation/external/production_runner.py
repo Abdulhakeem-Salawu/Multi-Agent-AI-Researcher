@@ -482,6 +482,41 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
         if row.get("answer_extraction", {}).get("judge_status") == "failed"
     )
 
+    phase_names = (
+        "worker_start_to_research_brief",
+        "research_brief_to_first_search",
+        "search_activity_window",
+        "first_evidence_ranking_to_draft",
+        "claim_extraction_to_last_verification",
+        "report_review_to_report_ready",
+        "worker_total_from_progress_events",
+    )
+    component_phase_distributions: dict[str, dict[str, Any]] = {}
+    for phase in phase_names:
+        values = [
+            float(row["metrics"]["operational_diagnostics"]["component_phase_timings_seconds"][phase])
+            for row in completed
+            if isinstance(
+                row.get("metrics", {}).get("operational_diagnostics", {})
+                .get("component_phase_timings_seconds", {}).get(phase),
+                (int, float),
+            )
+        ]
+        component_phase_distributions[phase] = {
+            "mean": _average(values),
+            "median": _percentile(values, 0.50),
+            "p95": _percentile(values, 0.95),
+            "count": len(values),
+        }
+
+    verification_event_totals: Counter[str] = Counter()
+    for row in completed:
+        for status, count in (
+            row.get("metrics", {}).get("operational_diagnostics", {})
+            .get("claim_verification_event_status_counts", {}).items()
+        ):
+            verification_event_totals[str(status)] += int(count)
+
     return {
         "dataset_id": "frames",
         "track": "multi-hop QA",
@@ -582,11 +617,28 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
         "report_self_review_scores_not_independent": report_reviews,
         "reasoning_type_counts": dict(sorted(reasoning_counts.items())),
         "reasoning_category_answer_metrics": category_metrics,
+        "component_phase_timing_distributions_seconds": component_phase_distributions,
+        "claim_verification_event_status_counts": dict(sorted(verification_event_totals.items())),
         "search_diagnostics": {
             "mean_search_started_count": _average([
                 float(row["metrics"]["search_diagnostics"]["search_started_count"])
                 for row in completed
                 if isinstance(row.get("metrics", {}).get("search_diagnostics", {}).get("search_started_count"), (int, float))
+            ]),
+            "mean_sources_found_event_count": _average([
+                float(row["metrics"]["search_diagnostics"]["sources_found_event_count"])
+                for row in completed
+                if isinstance(row.get("metrics", {}).get("search_diagnostics", {}).get("sources_found_event_count"), (int, float))
+            ]),
+            "mean_retrieved_unique_url_count": _average([
+                float(row["metrics"]["search_diagnostics"]["retrieved_unique_url_count"])
+                for row in completed
+                if isinstance(row.get("metrics", {}).get("search_diagnostics", {}).get("retrieved_unique_url_count"), (int, float))
+            ]),
+            "mean_final_ranked_evidence_count": _average([
+                float(row["metrics"]["search_diagnostics"]["final_ranked_evidence_count"])
+                for row in completed
+                if isinstance(row.get("metrics", {}).get("search_diagnostics", {}).get("final_ranked_evidence_count"), (int, float))
             ]),
             "total_search_warning_count": sum(
                 int(row.get("metrics", {}).get("search_diagnostics", {}).get("search_warning_count", 0))
@@ -594,6 +646,17 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
             ),
         },
     }
+
+
+def _percentile(values: list[float], quantile: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(float(value) for value in values)
+    position = (len(ordered) - 1) * quantile
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    fraction = position - lower
+    return round(ordered[lower] * (1 - fraction) + ordered[upper] * fraction, 3)
 
 
 def _event_counts(progress: dict[str, Any]) -> dict[str, int]:
