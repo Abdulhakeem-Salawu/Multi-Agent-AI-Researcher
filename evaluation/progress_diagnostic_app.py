@@ -143,10 +143,15 @@ def inspect_progress() -> dict[str, Any]:
         key=lambda item: item.get("manifest_started_at") or "",
         reverse=True,
     )
+    recent_requests = sorted(rows, key=lambda row: row["updated_at"] or "", reverse=True)
     return {
         "captured_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
         "matching_request_count": len(rows),
-        "requests": sorted(rows, key=lambda row: row["updated_at"] or "", reverse=True),
+        "requests_with_model_identity": sum(bool(row.get("production_model")) for row in recent_requests),
+        "requests_with_token_usage": sum(bool(row.get("production_model_usage")) for row in recent_requests),
+        "requests_with_cost_estimate": sum(bool(row.get("production_model_cost")) for row in recent_requests),
+        "latest_request": recent_requests[0] if recent_requests else None,
+        "requests": recent_requests,
         "benchmark_run_directories": pilot_dirs[:20],
     }
 
