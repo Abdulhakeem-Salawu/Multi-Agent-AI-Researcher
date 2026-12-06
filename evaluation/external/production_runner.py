@@ -752,6 +752,7 @@ def run_production_frames_experiment(
     k: int = 10,
     agent_model_id: str,
     agent_model_revision: str,
+    agent_hub_main_sha_at_evaluation: str | None = None,
     evaluator_model_id: str,
     evaluator_model_revision: str,
     source_commit: str | None,
@@ -834,7 +835,7 @@ def run_production_frames_experiment(
         "input_path": str(source_path),
         "input_sha256": _sha256(source_path),
         "upstream_input_manifest": upstream_manifest,
-        "source_commit": source_commit,
+        "evaluation_harness_commit": source_commit,
         "started_at": datetime.now(timezone.utc).isoformat(),
         "agent": {
             "runtime": "deployed_production_modal_worker",
@@ -842,6 +843,18 @@ def run_production_frames_experiment(
             "worker_class": "SnapshotEnabledResearchWorker",
             "model_id": agent_model_id,
             "resolved_revision": agent_model_revision,
+            "production_resolved_revision_status": (
+                "not_exposed_by_deployed_worker_warmup"
+                if agent_model_revision == "not_exposed_by_production_worker"
+                else "caller_supplied"
+            ),
+            "hub_main_sha_at_evaluation": agent_hub_main_sha_at_evaluation,
+            "hub_sha_note": (
+                "Reference only; this is the current Hub main SHA at evaluation time and is not proof "
+                "that the deployed worker loaded that exact commit."
+            ),
+            "production_deployment_source_commit": None,
+            "production_deployment_source_commit_status": "not exposed by deployed worker",
             "serving_engine": "vLLM",
             "quantization": "AWQ INT4",
             "activation_dtype": "BF16",
@@ -903,6 +916,7 @@ def run_production_frames_experiment(
                 "started_at": started_at,
                 "agent_model_id": agent_model_id,
                 "agent_model_revision": agent_model_revision,
+                "agent_hub_main_sha_at_evaluation": agent_hub_main_sha_at_evaluation,
                 "evaluator_model_id": evaluator_model_id,
                 "evaluator_model_revision": evaluator_model_revision,
             }
