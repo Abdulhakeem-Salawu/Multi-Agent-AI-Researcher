@@ -118,3 +118,5 @@ def inspect_progress() -> dict[str, Any]:
 def main() -> None:
     result = inspect_progress.remote()
     print(json.dumps(result, indent=2, ensure_ascii=False), flush=True)
+
+# Snapshot diagnostics are read-only and scoped to FRAMES evaluation outputs.
