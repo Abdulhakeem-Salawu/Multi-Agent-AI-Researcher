@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from .models import ExternalBenchmarkItem
-from .scoring import score_frames_answer, score_frames_retrieval
+from .scoring import score_frames_answer
 
 _CITATION_RE = re.compile(r"\[(S\d+)\]")
 
@@ -363,6 +363,7 @@ def score_frames_production_report(
         "unsupported_claim_rate": (
             round(judged_unsupported / len(judge_claims), 6) if judge_claims else None
         ),
+        "citation_support_rate": judge_metrics.get("citation_support_rate"),
         "factual_correctness_score": judge_metrics.get("factual_correctness_score"),
         "faithfulness_score": judge_metrics.get("faithfulness_score"),
         "answer_verdict": judge_metrics.get("answer_verdict"),
@@ -556,6 +557,7 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
             "mean_exact_quote_match_rate_against_report_excerpts": average_field("exact_quote_match_rate_against_report_excerpts", "claim_verification_diagnostics"),
         },
         "independent_citation_faithfulness_judgment": {
+            "mean_claim_judgment_coverage_rate": average_field("claim_judgment_coverage_rate", "independent_judge"),
             "mean_claim_to_evidence_support_rate": average_field("claim_to_evidence_support_rate", "independent_judge"),
             "mean_unsupported_claim_rate": average_field("unsupported_claim_rate", "independent_judge"),
             "mean_citation_support_rate": average_field("citation_support_rate", "independent_judge"),
