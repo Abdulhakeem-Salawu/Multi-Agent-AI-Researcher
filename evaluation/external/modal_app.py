@@ -110,6 +110,7 @@ qwen_image = (
         "transformers>=4.51,<6.0",
         "accelerate>=1.0",
         "safetensors>=0.4",
+        "json-repair>=0.30",
     )
     .add_local_python_source(*LOCAL_PYTHON_PACKAGES)
 )
@@ -708,7 +709,7 @@ def execute_production_frames_batch(
         DEFAULT_EVALUATOR_MODEL_ID,
         revision="main",
         hf_token=os.getenv("HF_TOKEN"),
-        max_new_tokens=768,
+        max_new_tokens=1536,
         max_input_tokens=20000,
         enable_thinking=False,
     )
