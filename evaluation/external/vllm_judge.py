@@ -114,14 +114,20 @@ class Qwen35VllmJudge:
             model=self.model_id,
             timeout=request_timeout_seconds,
             max_tokens=4096,
-            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+            extra_body={
+                "chat_template_kwargs": {"enable_thinking": False},
+                "response_format": {"type": "json_object"},
+            },
         )
         self.warmup_client = OpenAICompatibleChatModel(
             base_url=self.base_url,
             model=self.model_id,
             timeout=request_timeout_seconds,
             max_tokens=64,
-            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+            extra_body={
+                "chat_template_kwargs": {"enable_thinking": False},
+                "response_format": {"type": "json_object"},
+            },
         )
 
     def _is_healthy(self) -> bool:
