@@ -12,6 +12,7 @@ on:
       - evaluation/external/modal_app.py
       - evaluation/external/final_report.py
       - .github/workflows/frames-production-pilot.yml
+      - .github/workflows/frames-full-evaluation.yml
   workflow_dispatch:
 
 permissions:
