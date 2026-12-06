@@ -109,6 +109,7 @@ qwen_image = (
         "torch>=2.6",
         "transformers>=5.2.0,<6.0",
         "compressed-tensors>=0.15.0,<1.0",
+        "json-repair>=0.30",
         "accelerate>=1.0",
         "safetensors>=0.4",
         "json-repair>=0.30",
@@ -724,7 +725,7 @@ def execute_production_frames_batch(
         DEFAULT_EVALUATOR_MODEL_ID,
         revision=agent_revision_at_evaluation,
         hf_token=os.getenv("HF_TOKEN"),
-        max_new_tokens=1536,
+        max_new_tokens=4096,
         max_input_tokens=20000,
         enable_thinking=False,
     )
