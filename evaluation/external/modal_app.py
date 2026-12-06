@@ -908,6 +908,9 @@ def execute_production_frames_batch(
     run_manifest["evaluator"]["model_id"] = DEFAULT_EVALUATOR_MODEL_ID
     run_manifest["evaluator"]["model_revision"] = evaluator_model.resolved_revision
     run_manifest["evaluator"]["role"] = "separate automated answer extractor and evidence judge"
+    run_manifest["evaluator"]["serving_engine"] = "vLLM 0.32.0"
+    run_manifest["evaluator"]["quantization"] = "AWQ INT4"
+    run_manifest["evaluator"]["runtime_isolation"] = "separate Modal L4 container and vLLM process"
     run_manifest["evaluator"]["same_checkpoint_as_agent"] = (
         evaluator_model.model_id == agent_model_id
     )
