@@ -33,7 +33,7 @@ QWEN_CACHE_VOLUME_NAME = "multi-agent-ai-research-qwen-cache"
 EVALUATOR_CACHE_VOLUME_NAME = "multi-agent-ai-research-frames-judge-cache"
 PRODUCTION_APP_NAME = "multi-agent-ai-researcher"
 PRODUCTION_PROGRESS_STORE_NAME = "multi-agent-ai-research-progress"
-DEFAULT_EVALUATOR_MODEL_ID = "Qwen/Qwen3-1.7B"
+DEFAULT_EVALUATOR_MODEL_ID = "axteam/Qwen3.5-4B-AWQ-4bit"
 DEFAULT_MODEL_ID = "Qwen/Qwen3-1.7B"
 VOLUME_ROOT = Path("/mnt/research-benchmarks")
 DATA_ROOT = VOLUME_ROOT / "data" / "external"
@@ -107,7 +107,8 @@ qwen_image = (
     base_image
     .pip_install(
         "torch>=2.6",
-        "transformers>=4.51,<6.0",
+        "transformers>=5.2.0,<6.0",
+        "compressed-tensors>=0.15.0,<1.0",
         "accelerate>=1.0",
         "safetensors>=0.4",
         "json-repair>=0.30",
@@ -695,20 +696,31 @@ def execute_production_frames_batch(
             f"Production worker model mismatch: expected axteam/Qwen3.5-4B-AWQ-4bit, got {agent_model_id}."
         )
 
-    from huggingface_hub import HfApi
+    agent_revision_at_evaluation = str(production_warmup.get("model_revision") or "")
+    agent_deployment_commit = str(production_warmup.get("deployment_commit") or "")
+    agent_deployment_branch = str(production_warmup.get("deployment_branch") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", agent_revision_at_evaluation):
+        raise RuntimeError(
+            "The deployed production worker did not expose its immutable Hugging Face revision. "
+            "Deploy the updated feature/langgraph-foundation worker before evaluating."
+        )
+    if not re.fullmatch(r"[0-9a-f]{40}", agent_deployment_commit):
+        raise RuntimeError(
+            "The deployed production worker did not expose its deployment commit SHA. "
+            "Deploy through the updated GitHub Actions workflow before evaluating."
+        )
 
     from research_agent.dependencies import ResearchSettings
-    from research_core.llm import TransformersQwen3ChatModel
-
-    agent_model_info = HfApi(token=os.getenv("HF_TOKEN")).model_info(
-        repo_id=agent_model_id,
-        revision="main",
+    from research_core.llm import (
+        ModelUsageAccumulator,
+        TransformersQwen35ChatModel,
+        bind_model_usage_recorder,
     )
-    agent_hub_main_sha_at_evaluation = str(agent_model_info.sha or "unknown")
-    # The deployed worker warmup response exposes model ID and snapshot identity,
-    # but not the immutable revision actually loaded into vLLM.
-    agent_revision_at_evaluation = "not_exposed_by_production_worker"
-    evaluator_model = TransformersQwen3ChatModel(
+
+    # This is a second, separately loaded inference instance for automated judging.
+    # It uses the same Qwen3.5-4B AWQ checkpoint as the agent but does not receive
+    # the reference answer during the initial report-answer extraction stage.
+    evaluator_model = TransformersQwen35ChatModel(
         DEFAULT_EVALUATOR_MODEL_ID,
         revision="main",
         hf_token=os.getenv("HF_TOKEN"),
@@ -744,13 +756,19 @@ def execute_production_frames_batch(
         return report, progress
 
     def extract_answer(item, report):
-        return judge_frames_report(
-            item,
-            report,
-            evaluator_model,
-            judge_model_id=DEFAULT_EVALUATOR_MODEL_ID,
-            judge_revision=evaluator_model.resolved_revision,
-        )
+        judge_usage = ModelUsageAccumulator()
+        with bind_model_usage_recorder(judge_usage.add):
+            extraction = judge_frames_report(
+                item,
+                report,
+                evaluator_model,
+                judge_model_id=DEFAULT_EVALUATOR_MODEL_ID,
+                judge_revision=evaluator_model.resolved_revision,
+            )
+        extraction["judge_usage"] = judge_usage.snapshot()
+        extraction["judge_usage"]["model_id"] = DEFAULT_EVALUATOR_MODEL_ID
+        extraction["judge_usage"]["model_revision"] = evaluator_model.resolved_revision
+        return extraction
 
     settings = ResearchSettings.from_environment()
     output_dir = RUNS_ROOT / "frames" / selected_tag
@@ -765,7 +783,9 @@ def execute_production_frames_batch(
         k=retrieval_k,
         agent_model_id=agent_model_id,
         agent_model_revision=agent_revision_at_evaluation,
-        agent_hub_main_sha_at_evaluation=agent_hub_main_sha_at_evaluation,
+        agent_hub_main_sha_at_evaluation=None,
+        agent_deployment_commit=agent_deployment_commit,
+        agent_deployment_branch=agent_deployment_branch,
         evaluator_model_id=DEFAULT_EVALUATOR_MODEL_ID,
         evaluator_model_revision=evaluator_model.resolved_revision,
         source_commit=source_commit or os.getenv("GITHUB_SHA"),
@@ -785,14 +805,17 @@ def execute_production_frames_batch(
     run_manifest = json.loads(run_manifest_path.read_text(encoding="utf-8"))
     run_manifest["agent"]["production_worker_warmup"] = production_warmup
     run_manifest["agent"]["production_worker_warmup_verified_at"] = datetime.now(timezone.utc).isoformat()
-    run_manifest["agent"]["production_deployment_source_branch"] = "feature/langgraph-foundation"
-    run_manifest["agent"]["production_deployment_commit"] = "not_exposed_by_deployed_worker"
+    run_manifest["agent"]["production_deployment_source_branch"] = agent_deployment_branch
+    run_manifest["agent"]["production_deployment_commit"] = agent_deployment_commit
     run_manifest["agent"]["model_revision"] = agent_revision_at_evaluation
-    run_manifest["agent"]["hub_main_sha_at_evaluation"] = agent_hub_main_sha_at_evaluation
     run_manifest["agent"]["revision_verification"] = (
-        "The deployed worker does not expose its resolved Hugging Face SHA. The Hub main SHA is included "
-        "as a reference only; do not treat it as the loaded production revision."
+        "Exact immutable Hugging Face revision and deployment commit were read directly from the "
+        "deployed production worker's warm-up response."
     )
+    run_manifest["evaluator"]["model_id"] = DEFAULT_EVALUATOR_MODEL_ID
+    run_manifest["evaluator"]["model_revision"] = evaluator_model.resolved_revision
+    run_manifest["evaluator"]["role"] = "separate automated answer extractor and evidence judge"
+    run_manifest["evaluator"]["same_checkpoint_as_agent"] = True
     run_manifest["configuration_note"] = (
         "ResearchSettings values below are read in the evaluation controller. The deployed worker's "
         "effective search/retrieval settings are not exposed by its warm-up response and are not assumed "
