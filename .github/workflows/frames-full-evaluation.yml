@@ -1,0 +1,187 @@
+name: FRAMES full production evaluation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frames-full-production-evaluation
+  cancel-in-progress: false
+
+env:
+  VOLUME_NAME: multi-agent-ai-research-benchmarks
+
+jobs:
+  primary:
+    name: Primary FRAMES batch starting at ${{ matrix.offset }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        offset: [0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600, 650, 700, 750, 800]
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      MODAL_ENVIRONMENT: ${{ vars.MODAL_ENVIRONMENT }}
+      TAVILY_KEY: ${{ secrets.TAVILY_KEY }}
+      TAVILY_API_KEY: ${{ secrets.TAVILY_KEY }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      LANGFUSE_BASE_URL: ${{ secrets.LANGFUSE_BASE_URL || vars.LANGFUSE_BASE_URL || 'https://cloud.langfuse.com' }}
+      LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+      LANGFUSE_TRACE_CONTENT: ${{ secrets.LANGFUSE_TRACE_CONTENT || vars.LANGFUSE_TRACE_CONTENT || 'true' }}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${{ vars.OTEL_EXPORTER_OTLP_ENDPOINT }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install benchmark runner and Modal client
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[benchmark,cloud]"
+      - name: Validate credentials
+        shell: bash
+        run: |
+          test -n "$MODAL_TOKEN_ID" || (echo "::error::MODAL_TOKEN_ID is missing." && exit 1)
+          test -n "$MODAL_TOKEN_SECRET" || (echo "::error::MODAL_TOKEN_SECRET is missing." && exit 1)
+          test -n "$TAVILY_KEY" || (echo "::error::TAVILY_KEY is missing." && exit 1)
+          echo "Required credentials are present; values are masked."
+      - name: Run original FRAMES slice through the deployed production worker
+        shell: bash
+        run: |
+          export MODAL_TOKEN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | tr -d '\r\n')"
+          export MODAL_TOKEN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | tr -d '\r\n')"
+          offset="${{ matrix.offset }}"
+          limit=$((824 - offset))
+          if (( limit > 50 )); then limit=50; fi
+          args=(
+            --limit "$limit"
+            --offset "$offset"
+            --run-tag "primary-${GITHUB_RUN_ID}-${offset}"
+            --source-commit "$GITHUB_SHA"
+            --seed 42
+            --sample-mode contiguous
+            --retrieval-k 10
+          )
+          modal_env_args=()
+          if [[ -n "$MODAL_ENVIRONMENT" ]]; then
+            modal_env_args+=(--env "$MODAL_ENVIRONMENT")
+          fi
+          modal run "${modal_env_args[@]}" -m evaluation.external.modal_app::run_production_frames_batch "${args[@]}"
+
+  repeatability:
+    name: Repeat a deterministic 50-question subset
+    needs: primary
+    if: needs.primary.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      MODAL_ENVIRONMENT: ${{ vars.MODAL_ENVIRONMENT }}
+      TAVILY_KEY: ${{ secrets.TAVILY_KEY }}
+      TAVILY_API_KEY: ${{ secrets.TAVILY_KEY }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      LANGFUSE_BASE_URL: ${{ secrets.LANGFUSE_BASE_URL || vars.LANGFUSE_BASE_URL || 'https://cloud.langfuse.com' }}
+      LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+      LANGFUSE_TRACE_CONTENT: ${{ secrets.LANGFUSE_TRACE_CONTENT || vars.LANGFUSE_TRACE_CONTENT || 'true' }}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${{ vars.OTEL_EXPORTER_OTLP_ENDPOINT }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install benchmark runner and Modal client
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[benchmark,cloud]"
+      - name: Repeat 50 original questions with the same production settings
+        shell: bash
+        run: |
+          export MODAL_TOKEN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | tr -d '\r\n')"
+          export MODAL_TOKEN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | tr -d '\r\n')"
+          args=(
+            --limit 50
+            --offset 0
+            --run-tag "repeat-${GITHUB_RUN_ID}"
+            --source-commit "$GITHUB_SHA"
+            --seed 2026
+            --sample-mode seeded_random
+            --retrieval-k 10
+          )
+          modal_env_args=()
+          if [[ -n "$MODAL_ENVIRONMENT" ]]; then
+            modal_env_args+=(--env "$MODAL_ENVIRONMENT")
+          fi
+          modal run "${modal_env_args[@]}" -m evaluation.external.modal_app::run_production_frames_batch "${args[@]}"
+
+  finalize:
+    name: Aggregate all FRAMES results and publish reports
+    needs: [primary, repeatability]
+    if: always() && (needs.primary.result == 'success' || needs.primary.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      MODAL_ENVIRONMENT: ${{ vars.MODAL_ENVIRONMENT }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install Modal CLI
+        run: python -m pip install --upgrade "modal>=1.6.4,<2.0.0"
+      - name: Aggregate primary results, failures, missing IDs and repeatability
+        shell: bash
+        env:
+          REPEAT_RESULT: ${{ needs.repeatability.result }}
+        run: |
+          export MODAL_TOKEN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | tr -d '\r\n')"
+          export MODAL_TOKEN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | tr -d '\r\n')"
+          repeat_tag=""
+          if [[ "$REPEAT_RESULT" == "success" ]]; then
+            repeat_tag="repeat-${GITHUB_RUN_ID}"
+          fi
+          args=(
+            --primary-run-prefix "primary-${GITHUB_RUN_ID}-"
+            --expected-count 824
+          )
+          if [[ -n "$repeat_tag" ]]; then
+            args+=(--repeat-run-tag "$repeat_tag")
+          fi
+          modal_env_args=()
+          if [[ -n "$MODAL_ENVIRONMENT" ]]; then
+            modal_env_args+=(--env "$MODAL_ENVIRONMENT")
+          fi
+          modal run "${modal_env_args[@]}" -m evaluation.external.aggregation_modal_app::aggregate_frames "${args[@]}"
+      - name: Download final evaluation artifacts from the Modal Volume
+        shell: bash
+        run: |
+          mkdir -p frames-evaluation
+          modal volume get "$VOLUME_NAME" "runs/frames/final-primary-${GITHUB_RUN_ID}-" frames-evaluation
+          test -s frames-evaluation/results.jsonl
+          test -s frames-evaluation/results.csv
+          test -s frames-evaluation/summary.json
+          test -s frames-evaluation/evaluation_report.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frames-production-evaluation-${{ github.run_id }}
+          path: frames-evaluation/
+          if-no-files-found: error
+          retention-days: 90
