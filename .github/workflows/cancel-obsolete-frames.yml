@@ -18,5 +18,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run cancel 47686471845 --repo "$GITHUB_REPOSITORY"
-          echo "Requested cancellation of obsolete FRAMES run 47686471845."
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/47686471845/force-cancel"
+          echo "Force-cancelled obsolete FRAMES run 47686471845."
