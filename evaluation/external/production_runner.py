@@ -10,7 +10,8 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from .models import ExternalBenchmarkItem
 from .scoring import score_frames_answer, score_frames_retrieval
@@ -143,7 +144,7 @@ def score_frames_production_report(
             if isinstance(event, dict) and event.get("type") == "sources_found"
         ),
         "search_warning_count": search_warnings,
-        "unique_search_query_count": len(set(query.casefold() for query in search_queries)),
+        "unique_search_query_count": len({query.casefold() for query in search_queries}),
         "repeated_search_query_count": len(search_queries) - len(set(query.casefold() for query in search_queries)),
         "retrieved_unique_url_count": len(raw_search_urls),
         "final_ranked_evidence_count": len(evidence_ranked_urls),
