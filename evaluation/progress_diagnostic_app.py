@@ -106,6 +106,16 @@ def inspect_progress() -> dict[str, Any]:
                                         "faithfulness_score": judge_metrics.get("faithfulness_score"),
                                         "claim_to_evidence_support_rate": judge_metrics.get("claim_to_evidence_support_rate"),
                                         "unsupported_claim_rate": judge_metrics.get("unsupported_claim_rate"),
+                                        "claim_count_judged": judge_metrics.get("claim_count_judged"),
+                                        "supported_claim_count": judge_metrics.get("supported_claim_count"),
+                                        "unsupported_or_unverified_claim_count": judge_metrics.get(
+                                            "unsupported_or_unverified_claim_count"
+                                        ),
+                                        "question_preview": str(row.get("question") or "")[:320],
+                                        "reference_answer_preview": str(row.get("reference_answer") or "")[:240],
+                                        "report_answer_preview": str(
+                                            (row.get("report") or {}).get("answer") or ""
+                                        )[:320],
                                         "agent_model_id": (
                                             production_model.get("model_id") or row.get("agent_model_id")
                                         ),
