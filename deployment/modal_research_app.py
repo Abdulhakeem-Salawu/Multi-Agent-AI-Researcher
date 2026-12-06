@@ -19,7 +19,7 @@ from research_agent.activity import graph_activity_events
 from research_agent.dependencies import build_default_dependencies
 from research_agent.graph import build_research_graph
 from research_agent.modal_service import create_modal_research_api
-from research_core.llm import OpenAICompatibleChatModel
+from research_core.llm import ModelUsageAccumulator, OpenAICompatibleChatModel, bind_model_usage_recorder
 from research_core.retrieval import (
     SentenceTransformerCrossEncoder,
     SentenceTransformerSemanticScorer,
@@ -69,6 +69,13 @@ def _secret_values() -> dict[str, str | None]:
         "HF_TOKEN",
         "MODAL_RESEARCH_MODEL_ID",
         "MODAL_RESEARCH_MODEL_REVISION",
+        "MODAL_DEPLOYMENT_COMMIT",
+        "MODAL_DEPLOYMENT_BRANCH",
+        "MODAL_L4_GPU_USD_PER_SECOND",
+        "MODAL_CPU_USD_PER_CORE_SECOND",
+        "MODAL_MEMORY_USD_PER_GIB_SECOND",
+        "MODAL_RESEARCH_REQUESTED_CPU_CORES",
+        "MODAL_RESEARCH_REQUESTED_MEMORY_GIB",
         "MODAL_RESEARCH_MAX_MODEL_LEN",
         "MODAL_RESEARCH_MAX_NUM_SEQS",
         "MODAL_RESEARCH_MAX_NEW_TOKENS",
@@ -167,6 +174,58 @@ def _start_retrieval_models(dependencies):
             dependencies.reranker_model_name,
         )
     return _retrieval_models_future
+
+
+def _estimate_modal_compute_cost(active_container_seconds: float) -> dict[str, Any] | None:
+    """Estimate allocated Modal compute cost for the measured request interval.
+
+    This is a per-request allocation estimate, not an invoice reconciliation. It uses
+    the worker's requested L4/CPU/memory resources and excludes queueing, image/container
+    startup before the worker method, post-request idle time, volume storage and egress.
+    """
+    if active_container_seconds < 0:
+        return None
+    seconds = round(float(active_container_seconds), 3)
+    gpu_rate = float(os.getenv("MODAL_L4_GPU_USD_PER_SECOND", "0.000222"))
+    cpu_rate = float(os.getenv("MODAL_CPU_USD_PER_CORE_SECOND", "0.0000131"))
+    memory_rate = float(os.getenv("MODAL_MEMORY_USD_PER_GIB_SECOND", "0.00000222"))
+    cpu_cores = float(os.getenv("MODAL_RESEARCH_REQUESTED_CPU_CORES", "8"))
+    memory_gib = float(os.getenv("MODAL_RESEARCH_REQUESTED_MEMORY_GIB", "32"))
+    gpu_cost = seconds * gpu_rate
+    cpu_cost = seconds * cpu_cores * cpu_rate
+    memory_cost = seconds * memory_gib * memory_rate
+    return {
+        "estimate_status": "estimated",
+        "currency": "USD",
+        "active_container_seconds": seconds,
+        "gpu": "NVIDIA L4",
+        "gpu_cost_usd": round(gpu_cost, 8),
+        "cpu_requested_physical_cores": cpu_cores,
+        "cpu_cost_usd": round(cpu_cost, 8),
+        "memory_requested_gib": memory_gib,
+        "memory_cost_usd": round(memory_cost, 8),
+        "estimated_total_compute_cost_usd": round(gpu_cost + cpu_cost + memory_cost, 8),
+        "pricing_rates_usd_per_second": {
+            "l4_gpu": gpu_rate,
+            "physical_cpu_core": cpu_rate,
+            "memory_gib": memory_rate,
+        },
+        "pricing_source": "https://modal.com/pricing",
+        "pricing_snapshot_date": "2026-12-06",
+        "cost_basis": (
+            "Requested worker resources multiplied by measured snapshot-wake plus worker-execution "
+            "seconds. This is an allocation estimate, not invoice-exact billing."
+        ),
+        "exclusions": [
+            "queue and scheduler delay",
+            "container/image startup before the worker method",
+            "post-request scaledown/idle time",
+            "Modal Volume storage",
+            "network egress",
+            "GCP API and other application services",
+            "workspace credits, taxes or negotiated discounts",
+        ],
+    }
 
 
 def _record_progress(
@@ -489,6 +548,8 @@ def _execute_research_task(
     active_graph = graph
     active_search_provider = search_provider
     worker_runtime = runtime_metadata or {"compute_mode": "modal_cold_start"}
+    usage_accumulator = ModelUsageAccumulator()
+    worker_started: float | None = None
     try:
         worker_started = time.perf_counter()
         worker_started_at = datetime.now(timezone.utc)
@@ -577,7 +638,7 @@ def _execute_research_task(
                     "elapsed_seconds": wake_seconds,
                 }],
             )
-        with track_research_run("modal_worker"), observation(
+        with bind_model_usage_recorder(usage_accumulator.add), track_research_run("modal_worker"), observation(
             "research.run",
             metadata={
                 "research.entrypoint": "modal_worker",
@@ -668,6 +729,45 @@ def _execute_research_task(
     finally:
         if active_search_provider is not None:
             active_search_provider.set_on_search_started(None)
+        if worker_started is not None:
+            worker_execution_seconds = round(time.perf_counter() - worker_started, 3)
+            snapshot_wake_seconds = float(worker_runtime.get("snapshot_wake_seconds", 0.0) or 0.0)
+            active_container_seconds = round(worker_execution_seconds + snapshot_wake_seconds, 3)
+            production_model = {
+                "model_id": str(
+                    worker_runtime.get("model_id")
+                    or os.getenv("MODAL_RESEARCH_MODEL_ID", DEFAULT_MODEL_ID)
+                ),
+                "requested_revision": str(os.getenv("MODAL_RESEARCH_MODEL_REVISION", "main")),
+                "resolved_hugging_face_revision": (
+                    worker_runtime.get("model_revision") or _resolved_model_revision
+                ),
+                "serving_engine": "vLLM",
+                "quantization": "AWQ INT4",
+                "deployment_commit": str(
+                    worker_runtime.get("deployment_commit")
+                    or os.getenv("MODAL_DEPLOYMENT_COMMIT", "unknown")
+                ),
+                "deployment_branch": str(
+                    worker_runtime.get("deployment_branch")
+                    or os.getenv("MODAL_DEPLOYMENT_BRANCH", "unknown")
+                ),
+                "snapshot_generation_id": worker_runtime.get("snapshot_generation_id", "not_used"),
+                "snapshot_container_instance_id": worker_runtime.get(
+                    "snapshot_container_instance_id", "not_used"
+                ),
+            }
+            production_model_usage = usage_accumulator.snapshot()
+            production_model_cost = _estimate_modal_compute_cost(active_container_seconds)
+            current = dict(progress_store.get(request_id, {}) or {})
+            timings = dict(current.get("timings") or {})
+            timings["worker_execution_seconds"] = worker_execution_seconds
+            timings["snapshot_wake_seconds"] = snapshot_wake_seconds
+            current["timings"] = timings
+            current["production_model"] = production_model
+            current["production_model_usage"] = production_model_usage
+            current["production_model_cost"] = production_model_cost
+            progress_store[request_id] = current
         flush_telemetry()
 
 
@@ -737,6 +837,11 @@ class SnapshotEnabledResearchWorker:
         # concurrently with vLLM, and both are captured in the same snapshot.
         self.graph = _get_research_graph(enable_sleep_mode=True)
         self.search_provider = _cached_search_provider
+        self.snapshot_model_revision = _resolved_model_revision
+        if not isinstance(self.snapshot_model_revision, str) or not self.snapshot_model_revision:
+            raise RuntimeError("Snapshot preparation completed without an immutable model revision.")
+        self.snapshot_deployment_commit = os.getenv("MODAL_DEPLOYMENT_COMMIT", "unknown")
+        self.snapshot_deployment_branch = os.getenv("MODAL_DEPLOYMENT_BRANCH", "unknown")
         if self.search_provider is None:
             raise RuntimeError("Snapshot preparation completed without a search provider.")
         # The retrieval future is complete now. Stop its idle thread before Modal
@@ -783,6 +888,10 @@ class SnapshotEnabledResearchWorker:
                 "snapshot_wake_seconds": self.snapshot_wake_seconds,
                 "snapshot_prepare_seconds": self.snapshot_prepare_seconds,
                 "snapshot_prepared_at": self.snapshot_prepared_at,
+                "model_id": self.snapshot_model_id,
+                "model_revision": self.snapshot_model_revision,
+                "deployment_commit": self.snapshot_deployment_commit,
+                "deployment_branch": self.snapshot_deployment_branch,
             },
         )
 
@@ -792,6 +901,9 @@ class SnapshotEnabledResearchWorker:
         return {
             "status": "ok",
             "model": self.snapshot_model_id,
+            "model_revision": self.snapshot_model_revision,
+            "deployment_commit": self.snapshot_deployment_commit,
+            "deployment_branch": self.snapshot_deployment_branch,
             "gpu": "L4",
             "graph_prepared": "passed",
             "retrieval_models_prepared": "passed",
