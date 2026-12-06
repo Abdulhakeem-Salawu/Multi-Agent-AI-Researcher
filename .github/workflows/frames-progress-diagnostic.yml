@@ -1,3 +1,4 @@
+# Re-read the Modal progress store after the corrected FRAMES pilot started.
 name: Inspect live Modal evaluation progress
 
 on:
