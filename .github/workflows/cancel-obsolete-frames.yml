@@ -1,0 +1,22 @@
+name: Cancel obsolete FRAMES evaluation
+
+on:
+  push:
+    branches: ["evaluation/production-frames-baseline"]
+    paths:
+      - ".github/workflows/cancel-obsolete-frames.yml"
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cancel the legacy FRAMES run using Qwen3-1.7B evaluator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run cancel 47686471845 --repo "$GITHUB_REPOSITORY"
+          echo "Requested cancellation of obsolete FRAMES run 47686471845."
