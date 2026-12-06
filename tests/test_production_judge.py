@@ -336,3 +336,72 @@ def test_answer_span_survives_when_second_stage_semantic_judge_fails() -> None:
     assert result["judge_status"] == "failed"
     assert result["judgment"]["answer_verdict"] is None
     assert "no JSON object" in result["judge_error"]
+
+
+def test_explicit_unanswerable_conclusions_are_extracted_as_verbatim_answers() -> None:
+    class EmptyAnswerExtractor:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def complete(self, system_prompt: str, user_prompt: str, temperature: float = 0.0) -> str:
+            payload = json.loads(user_prompt)
+            self.calls.append(payload)
+            if payload.get("task") == "extract_answer_span":
+                assert "reference_answer" not in payload
+                return json.dumps({
+                    "predicted_answer": "",
+                    "extraction_reason": "The report states the requested value is not determinable.",
+                })
+            assert payload["predicted_answer_extracted_verbatim"] in payload["production_report_answer_verbatim"]
+            return json.dumps({
+                "answer_verdict": "incorrect",
+                "answer_reason": "The production report does not provide the requested gold value.",
+                "factual_correctness_score": 0,
+                "faithfulness_score": 1,
+                "faithfulness_reason": "The report accurately exposes a limitation but does not answer the benchmark question.",
+                "citation_claim_reviews": [],
+            })
+
+    examples = [
+        {
+            "question": "Where would this building rank among tallest buildings in New York City?",
+            "reference": "37th",
+            "sentence": "The exact numerical rank cannot be determined from the provided evidence due to missing data for ranks 8–29.",
+        },
+        {
+            "question": "How many years earlier would Punxsutawney Phil have to be canonically alive?",
+            "reference": "87",
+            "sentence": "Therefore, the number of years earlier Phil would need to be canonically alive to make a prediction in Maryland cannot be determined from the supplied text.",
+        },
+    ]
+
+    for index, example in enumerate(examples, start=1):
+        item = ExternalBenchmarkItem(
+            dataset_id="frames",
+            track="multi-hop QA",
+            task_id=str(20 + index),
+            question=example["question"],
+            reference_answer=example["reference"],
+            annotation_type="dataset-provided labels",
+            annotations={},
+        )
+        report = {
+            "answer": "### Conclusion\\n" + example["sentence"],
+            "claims": [],
+            "sources": [],
+            "claim_verifications": [],
+        }
+        judge = EmptyAnswerExtractor()
+        result = judge_frames_report(
+            item,
+            report,
+            judge,
+            judge_model_id="axteam/Qwen3.5-4B-AWQ-4bit",
+            judge_revision="immutable-test-revision",
+        )
+
+        assert len(judge.calls) == 2
+        assert result["predicted_answer"] == example["sentence"]
+        assert result["extractor_type"] == "deterministic_question_relevant_unanswerable_conclusion_fallback"
+        assert result["judge_status"] == "completed"
+        assert result["judgment"]["answer_verdict"] == "incorrect"
