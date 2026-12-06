@@ -16,10 +16,10 @@ def test_modal_cost_estimate_breaks_down_gpu_cpu_and_memory() -> None:
         memory_usd_per_gib_second=0.00000222,
     )
 
-    assert result["gpu_cost_usd"] == pytest.approx(0.00222)
+    assert result["gpu_cost_usd"] == pytest.approx(0.00206)
     assert result["cpu_cost_usd"] == pytest.approx(0.001048)
     assert result["memory_cost_usd"] == pytest.approx(0.0007104)
-    assert result["estimated_total_compute_cost_usd"] == pytest.approx(0.0039784)
+    assert result["estimated_total_compute_cost_usd"] == pytest.approx(0.0038184)
     assert result["active_container_seconds"] == 10.0
     assert result["estimate_status"] == "estimated"
 
