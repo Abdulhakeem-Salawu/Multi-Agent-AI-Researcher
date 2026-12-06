@@ -7,6 +7,9 @@ on:
     paths:
       - .github/workflows/frames-progress-diagnostic.yml
       - evaluation/progress_diagnostic_app.py
+      - evaluation/external/production_runner.py
+      - evaluation/external/production_judge.py
+      - evaluation/external/modal_app.py
   workflow_dispatch:
 
 permissions:
