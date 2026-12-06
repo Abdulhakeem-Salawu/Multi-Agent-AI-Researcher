@@ -62,12 +62,12 @@ def _fallback_report_answer_span(raw_answer: str, question: str) -> tuple[str, s
                 return candidate, "deterministic_explicit_final_answer_fallback"
 
     question_lower = question.casefold()
-    if re.search(r"\\brank(?:ing)?\\b", question_lower):
-        anchor_patterns = (r"\\brank(?:ing)?\\b",)
-    elif re.search(r"\\byears?\\b|\\bearlier\\b|\\blater\\b|\\bhow many\\b", question_lower):
+    if re.search(r"\brank(?:ing)?\b", question_lower):
+        anchor_patterns = (r"\brank(?:ing)?\b",)
+    elif re.search(r"\byears?\b|\bearlier\b|\blater\b|\bhow many\b", question_lower):
         # Prefer a sentence that actually addresses the number of years; use
         # generic calculation/difference language only as a last resort.
-        anchor_patterns = (r"\\byears\\b", r"\\bdifference\\b|\\bcalculation\\b")
+        anchor_patterns = (r"\byears\b", r"\bdifference\b|\bcalculation\b")
     else:
         anchor_patterns = ()
 
@@ -77,7 +77,7 @@ def _fallback_report_answer_span(raw_answer: str, question: str) -> tuple[str, s
         r"insufficient evidence)"
     )
     candidates = list(re.finditer(
-        r"(?i)[^.!?\\n]*(?:" + unavailable_pattern + r")[^.!?\\n]*[.!?]?",
+        r"(?i)[^.!?\n]*(?:" + unavailable_pattern + r")[^.!?\n]*[.!?]?",
         raw_answer,
     ))
     for anchor_pattern in anchor_patterns:
