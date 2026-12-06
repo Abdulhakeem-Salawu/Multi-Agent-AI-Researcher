@@ -209,7 +209,7 @@ def judge_frames_report(
                 temperature=0.0,
             )
         )
-    except Exception as exc:  # noqa: BLE001 - preserve the answer span even when semantic judging fails.
+    except Exception as exc:  # Preserve the answer span even when semantic judging fails.
         expected_claim_ids = sorted(row["claim_id"] for row in claims)
         failed_judgment = {
             "answer_verdict": None,
