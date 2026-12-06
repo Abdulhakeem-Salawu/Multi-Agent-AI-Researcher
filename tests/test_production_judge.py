@@ -7,14 +7,25 @@ from evaluation.external.production_judge import judge_frames_report
 
 
 class FakeJudge:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
     def complete(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
         payload = json.loads(user_prompt)
-        assert payload["reference_answer"] == "Example City"
+        self.calls.append(payload)
         assert "Example City" not in payload["question"]
+        if len(self.calls) == 1:
+            assert "reference_answer" not in payload
+            return json.dumps({
+                "predicted_answer": "Example City",
+                "reason": "The report explicitly states the city.",
+            })
+
+        assert payload["reference_answer"] == "Example City"
+        assert payload["predicted_answer_extracted_without_gold"] == "Example City"
         return json.dumps({
-            "predicted_answer": "Example City",
             "answer_verdict": "correct",
-            "answer_reason": "The report's direct answer matches the reference.",
+            "answer_reason": "The frozen extracted answer matches the reference.",
             "factual_correctness_score": 4,
             "faithfulness_score": 4,
             "faithfulness_reason": "The material claim is directly supported by the supplied excerpt.",
@@ -28,7 +39,7 @@ class FakeJudge:
         })
 
 
-def test_independent_frames_judge_uses_completed_report_and_returns_validated_labels() -> None:
+def test_independent_frames_judge_extracts_without_gold_before_scoring() -> None:
     item = ExternalBenchmarkItem(
         dataset_id="frames",
         track="multi-hop QA",
@@ -53,15 +64,73 @@ def test_independent_frames_judge_uses_completed_report_and_returns_validated_la
         }],
         "claim_verifications": [],
     }
+    fake_judge = FakeJudge()
     result = judge_frames_report(
         item,
         report,
-        FakeJudge(),
+        fake_judge,
         judge_model_id="Qwen/Qwen3-1.7B",
         judge_revision="test-revision",
     )
+    assert len(fake_judge.calls) == 2
+    assert "reference_answer" not in fake_judge.calls[0]
+    assert fake_judge.calls[1]["reference_answer"] == "Example City"
     assert result["predicted_answer"] == "Example City"
     assert result["judgment"]["answer_verdict"] == "correct"
     assert result["judgment"]["factual_correctness_score"] == 4
     assert result["judgment"]["citation_claim_reviews"][0]["verdict"] == "supported"
+    assert result["judgment"]["citation_support_rate"] == 1.0
     assert result["judge_type"] == "independent_model_llm_judge"
+
+
+def test_independent_frames_judge_downgrades_unsupported_exact_quote() -> None:
+    class InvalidQuoteJudge(FakeJudge):
+        def complete(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+            payload = json.loads(user_prompt)
+            self.calls.append(payload)
+            if len(self.calls) == 1:
+                return json.dumps({"predicted_answer": "Example City", "reason": "Present in report."})
+            return json.dumps({
+                "answer_verdict": "correct",
+                "answer_reason": "Matches.",
+                "factual_correctness_score": 4,
+                "faithfulness_score": 4,
+                "faithfulness_reason": "Claims grounded.",
+                "citation_claim_reviews": [{
+                    "claim_id": "claim-1",
+                    "verdict": "supported",
+                    "cited_source_ids": ["S1"],
+                    "reason": "Claims support.",
+                    "evidence_quote": "This exact quote is not in the retrieved excerpt.",
+                }],
+            })
+
+    item = ExternalBenchmarkItem(
+        dataset_id="frames",
+        track="multi-hop QA",
+        task_id="12",
+        question="Which city is the capital of Exampleland?",
+        reference_answer="Example City",
+        annotation_type="dataset-provided labels",
+        annotations={},
+    )
+    report = {
+        "answer": "Example City",
+        "claims": [{"claim_id": "claim-1", "claim": "The city is Example City.", "cited_sources": ["S1"]}],
+        "sources": [{
+            "id": "S1",
+            "title": "Example",
+            "url": "https://example.org",
+            "retrieved_excerpt": "The city is Example City.",
+        }],
+        "claim_verifications": [],
+    }
+    result = judge_frames_report(
+        item,
+        report,
+        InvalidQuoteJudge(),
+        judge_model_id="Qwen/Qwen3-1.7B",
+        judge_revision="test-revision",
+    )
+    assert result["judgment"]["citation_claim_reviews"][0]["verdict"] == "insufficient_evidence"
+    assert result["judgment"]["citation_support_rate"] == 0.0
