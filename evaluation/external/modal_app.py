@@ -324,7 +324,7 @@ def _validate_runtime_config(dataset_id: str) -> None:
 
 
 @app.function(
-    image=vllm_evaluator_image,
+    image=qwen_image,
     gpu="L4",
     cpu=8,
     memory=32768,
@@ -673,7 +673,7 @@ def main(
 
 
 @app.function(
-    image=qwen_image,
+    image=vllm_evaluator_image,
     gpu="L4",
     cpu=8,
     memory=32768,
