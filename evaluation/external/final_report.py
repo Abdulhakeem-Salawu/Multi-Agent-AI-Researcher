@@ -162,6 +162,9 @@ def _csv_row(row: dict[str, Any]) -> dict[str, Any]:
     retrieval = metrics.get("retrieval", {})
     citation = metrics.get("citation_integrity", {})
     operational = metrics.get("operational_diagnostics", {})
+    production_model = metrics.get("production_model") or {}
+    production_usage = metrics.get("production_model_usage") or {}
+    production_cost = metrics.get("production_model_cost") or {}
     return {
         "task_id": row.get("task_id"),
         "status": row.get("status"),
@@ -187,9 +190,15 @@ def _csv_row(row: dict[str, Any]) -> dict[str, Any]:
         "wall_seconds": operational.get("total_wall_seconds_including_modal_queue"),
         "queue_seconds": operational.get("queue_to_worker_seconds"),
         "worker_seconds": operational.get("worker_execution_seconds"),
-        "agent_input_tokens": None,
-        "agent_output_tokens": None,
-        "cost": None,
+        "production_model_id": production_model.get("model_id"),
+        "production_model_revision": production_model.get("resolved_hugging_face_revision"),
+        "production_deployment_commit": production_model.get("deployment_commit"),
+        "agent_input_tokens": production_usage.get("prompt_tokens"),
+        "agent_output_tokens": production_usage.get("completion_tokens"),
+        "agent_total_tokens": production_usage.get("total_tokens"),
+        "agent_token_usage_status": production_usage.get("usage_status"),
+        "estimated_compute_cost_usd": production_cost.get("estimated_total_compute_cost_usd"),
+        "cost_status": production_cost.get("estimate_status"),
         "retrieved_source_urls": json.dumps(row.get("retrieved_source_urls", []), ensure_ascii=False),
         "error": row.get("error"),
     }
@@ -348,18 +357,59 @@ def aggregate_frames_run(
         "p95": _percentile(latencies, 0.95),
         "sample_count": len(latencies),
     }
+    usage_rows = [
+        row.get("production_model_usage")
+        for row in ordered_rows
+        if isinstance(row.get("production_model_usage"), dict)
+    ]
+    reported_usage_rows = [
+        row for row in usage_rows if row.get("usage_status") in {"complete", "partial"}
+    ]
+    all_usage_complete = bool(usage_rows) and all(row.get("usage_status") == "complete" for row in usage_rows)
     summary["token_usage"] = {
-        "input_tokens": None,
-        "output_tokens": None,
-        "status": (
-            "Unavailable: production vLLM adapter returns text only and the Modal progress API "
-            "does not expose per-request usage token fields."
+        "input_tokens": (
+            sum(int(row.get("prompt_tokens") or 0) for row in reported_usage_rows)
+            if reported_usage_rows else None
         ),
+        "output_tokens": (
+            sum(int(row.get("completion_tokens") or 0) for row in reported_usage_rows)
+            if reported_usage_rows else None
+        ),
+        "total_tokens": (
+            sum(int(row.get("total_tokens") or 0) for row in reported_usage_rows)
+            if reported_usage_rows else None
+        ),
+        "reported_request_count": sum(
+            int(row.get("reported_usage_request_count") or 0) for row in usage_rows
+        ),
+        "missing_usage_request_count": sum(
+            int(row.get("missing_usage_request_count") or 0) for row in usage_rows
+        ),
+        "status": "complete" if all_usage_complete else "partial" if reported_usage_rows else "unavailable",
+        "source": "vLLM chat-completion usage returned by the deployed production worker",
     }
+    cost_rows = [
+        row.get("production_model_cost")
+        for row in ordered_rows
+        if isinstance(row.get("production_model_cost"), dict)
+        and isinstance(row["production_model_cost"].get("estimated_total_compute_cost_usd"), (int, float))
+    ]
+    total_cost = (
+        sum(float(row["estimated_total_compute_cost_usd"]) for row in cost_rows)
+        if cost_rows else None
+    )
     summary["cost"] = {
-        "per_question": None,
-        "total": None,
-        "status": "Unavailable: no per-request Modal/GCP billing attribution is available from task outputs.",
+        "per_question": round(total_cost / len(cost_rows), 8) if cost_rows and total_cost is not None else None,
+        "total": round(total_cost, 8) if total_cost is not None else None,
+        "currency": "USD",
+        "priced_request_count": len(cost_rows),
+        "status": "estimated" if cost_rows else "unavailable",
+        "basis": (
+            "Per-request Modal L4 GPU + requested CPU + requested memory estimate, allocated over "
+            "snapshot-wake plus worker-execution seconds. Excludes queue/startup, post-request idle, "
+            "storage, egress, GCP and account-level credits/adjustments."
+        ),
+        "pricing_source": "https://modal.com/pricing",
     }
 
     repeat_comparison = None
@@ -405,10 +455,11 @@ def aggregate_frames_run(
         "primary_batch_manifests": [manifest for manifest, _ in manifests],
         "repeat_run_manifest": repeat_manifest,
         "created_at": datetime.now(timezone.utc).isoformat(),
+        "production_agent_identity": (manifests[0][0].get("agent") if manifests else None),
+        "automated_evaluator_identity": (manifests[0][0].get("evaluator") if manifests else None),
         "note": (
-            "Per-batch manifests preserve the actual selected IDs, model metadata and production-worker "
-            "warm-up identity. The exact production-loaded model SHA and deployment code SHA are unavailable "
-            "because the deployed worker warm-up does not expose them."
+            "Per-batch manifests preserve selected IDs, the immutable Hugging Face revision reported by "
+            "the deployed worker, the deployment commit/branch, and the evaluator checkpoint revision."
         ),
     }
     combined_manifest_path = final_root / "run_manifest.json"
@@ -476,20 +527,25 @@ def aggregate_frames_run(
         f"- Mean end-to-end latency: {summary['latency_distribution_seconds']['mean']} seconds",
         f"- Median end-to-end latency: {summary['latency_distribution_seconds']['median']} seconds",
         f"- P95 end-to-end latency: {summary['latency_distribution_seconds']['p95']} seconds",
-        "- Per-request input/output tokens: unavailable from the current production worker API",
-        "- Per-question and total cost: unavailable without task-level billing attribution",
+        f"- Production-model input tokens: {summary['token_usage']['input_tokens']}",
+        f"- Production-model output tokens: {summary['token_usage']['output_tokens']}",
+        f"- Production-model total tokens: {summary['token_usage']['total_tokens']}",
+        f"- Token usage status: {summary['token_usage']['status']}",
+        f"- Estimated Modal compute cost per question: {summary['cost']['per_question']} USD",
+        f"- Estimated Modal compute cost total: {summary['cost']['total']} USD",
+        f"- Cost estimate status: {summary['cost']['status']}",
         "",
         "## Limitations and threats to validity",
         "",
         "- FRAMES provides reference answers, relevant article URLs and reasoning types, but no gold research plans, claim-verification labels, gold citation-to-claim links or user-constraint labels.",
         "- Planning, verifier, constraint and report-review statistics are graph diagnostics unless supported by an independently reviewed reference.",
-        "- The Qwen3-1.7B independent evaluator is an automated judge, not human ground truth; a stratified manual review is exported separately and remains pending.",
+        "- The independent automated evaluator uses a separate inference instance and evaluation stage with the same Qwen3.5-4B-AWQ-4bit checkpoint as the production agent. Its judgments are automated, not human-adjudicated ground truth; a stratified review sample is exported separately.",
         "- Retrieval matching uses URL matching against FRAMES supporting article URLs; it does not establish passage-level semantic sufficiency.",
         "- This benchmark invokes the deployed Modal production worker directly. It bypasses the GCP Cloud Run OAuth/Firestore API wrapper, so API authentication and persistence are not benchmarked here.",
-        "- The worker warm-up exposes the production model ID, GPU and snapshot identity, but not the exact Hugging Face revision loaded by vLLM or the deployment source commit. The recorded Hub main SHA is a reference only.",
+        "- The production worker's immutable Hugging Face revision and deployment commit/branch are read from its warm-up response and retained in each batch manifest. The evaluator is pinned to the same Hugging Face revision.",
         "- Phase timings are derived from progress-event timestamps. They are wall-time windows, not Prometheus per-node histograms; parallel search activity can overlap.",
         "- Worker graph-node, Tavily and LLM observations are emitted by production telemetry, but the remote Modal worker and evaluation controller do not share one correlated Langfuse trace context.",
-        "- Token usage, per-tool exact timings and cost are marked unavailable where the deployed worker does not expose actual task-level telemetry.",
+        "- Production-model token counts come from vLLM's per-call usage fields. The Modal cost is a per-request resource-allocation estimate based on the L4, requested CPU/memory and measured snapshot-wake plus worker-execution time; it is not invoice-exact and excludes startup/queue, idle, storage, egress, GCP and account credits.",
         "",
         "## Outputs",
         "",
