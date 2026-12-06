@@ -145,7 +145,7 @@ def judge_frames_report(
             raise ValueError(
                 "Independent answer extractor returned text that is not a verbatim contiguous substring of the production report."
             )
-    except Exception as exc:  # noqa: BLE001 - use only a visibly labelled report answer as a deterministic fallback.
+    except Exception as exc:  # Use only a visibly labelled report answer as a deterministic fallback.
         extraction_error = f"{type(exc).__name__}: {exc}"
         predicted_answer = _fallback_final_answer_span(raw_report_answer)
         if not predicted_answer:
