@@ -22,6 +22,8 @@ from .preparation import (
     prepare_browsecomp_plus_queries,
 )
 from .runner import run_experiment
+from .production_judge import judge_frames_report
+from .production_runner import run_production_frames_experiment
 
 load_dotenv()
 
@@ -68,6 +70,7 @@ runtime_secret = modal.Secret.from_dict(
 )
 benchmark_volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
 qwen_cache_volume = modal.Volume.from_name(QWEN_CACHE_VOLUME_NAME, create_if_missing=True)
+evaluator_cache_volume = modal.Volume.from_name(EVALUATOR_CACHE_VOLUME_NAME, create_if_missing=True)
 
 base_image = (
     modal.Image.debian_slim(python_version="3.11")
