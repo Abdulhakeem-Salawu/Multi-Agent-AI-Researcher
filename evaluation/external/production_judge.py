@@ -62,12 +62,14 @@ def _fallback_report_answer_span(raw_answer: str, question: str) -> tuple[str, s
                 return candidate, "deterministic_explicit_final_answer_fallback"
 
     question_lower = question.casefold()
-    if re.search(r"\brank(?:ing)?\b", question_lower):
-        anchors = ("rank", "ranking")
-    elif re.search(r"\byears?\b|\bearlier\b|\blater\b|\bhow many\b|\bdifference\b", question_lower):
-        anchors = ("year", "years", "difference", "calculation")
+    if re.search(r"\\brank(?:ing)?\\b", question_lower):
+        anchor_patterns = (r"\\brank(?:ing)?\\b",)
+    elif re.search(r"\\byears?\\b|\\bearlier\\b|\\blater\\b|\\bhow many\\b", question_lower):
+        # Prefer a sentence that actually addresses the number of years; use
+        # generic calculation/difference language only as a last resort.
+        anchor_patterns = (r"\\byears?\\b", r"\\bdifference\\b|\\bcalculation\\b")
     else:
-        anchors = ()
+        anchor_patterns = ()
 
     unavailable_pattern = (
         r"(?:cannot be determined|cannot be calculated|cannot be performed|"
@@ -78,12 +80,13 @@ def _fallback_report_answer_span(raw_answer: str, question: str) -> tuple[str, s
         r"(?i)[^.!?\\n]*(?:" + unavailable_pattern + r")[^.!?\\n]*[.!?]?",
         raw_answer,
     ))
-    for match in reversed(candidates):
-        sentence = match.group(0).strip()
-        if not sentence or not any(anchor in sentence.casefold() for anchor in anchors):
-            continue
-        if sentence in raw_answer:
-            return sentence, "deterministic_question_relevant_unanswerable_conclusion_fallback"
+    for anchor_pattern in anchor_patterns:
+        for match in reversed(candidates):
+            sentence = match.group(0).strip()
+            if not sentence or not re.search(anchor_pattern, sentence, flags=re.IGNORECASE):
+                continue
+            if sentence in raw_answer:
+                return sentence, "deterministic_question_relevant_unanswerable_conclusion_fallback"
     return None
 
 
