@@ -1,6 +1,6 @@
 name: FRAMES production pilot
 
-# Re-run the bounded pilot after answer-span extraction and nested retrieval-summary fixes.
+# Re-run the bounded pilot after answer-span fallback and explicit judge-coverage scoring fixes.
 on:
   push:
     branches: ["evaluation/production-frames-baseline"]
