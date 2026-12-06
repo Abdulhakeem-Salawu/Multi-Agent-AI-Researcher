@@ -21,7 +21,7 @@ from .preparation import (
     BROWSECOMP_PLUS_QUERY_REVISION,
     prepare_browsecomp_plus_queries,
 )
-from .production_judge import judge_frames_report
+from .production_judge import _parse_json, judge_frames_report
 from .production_runner import run_production_frames_experiment
 from .runner import run_experiment
 
@@ -729,6 +729,24 @@ def execute_production_frames_batch(
         max_input_tokens=20000,
         enable_thinking=False,
     )
+    evaluator_warmup_usage = ModelUsageAccumulator()
+    with bind_model_usage_recorder(evaluator_warmup_usage.add):
+        evaluator_warmup_output = evaluator_model.complete(
+            "Return JSON only with exactly one key, status, whose value is ok. Do not add explanation.",
+            "Run the evaluator readiness check.",
+            temperature=0.0,
+        )
+    evaluator_warmup_result = _parse_json(evaluator_warmup_output)
+    if evaluator_warmup_result.get("status") != "ok":
+        raise RuntimeError(
+            "The independent Qwen3.5-4B evaluator loaded but failed its structured-output smoke test."
+        )
+    evaluator_warmup = {
+        "status": "ok",
+        "model_id": DEFAULT_EVALUATOR_MODEL_ID,
+        "model_revision": evaluator_model.resolved_revision,
+        "usage": evaluator_warmup_usage.snapshot(),
+    }
     evaluator_cache_volume.commit()
 
     progress_store = modal.Dict.from_name(
@@ -817,6 +835,10 @@ def execute_production_frames_batch(
     run_manifest["evaluator"]["model_revision"] = evaluator_model.resolved_revision
     run_manifest["evaluator"]["role"] = "separate automated answer extractor and evidence judge"
     run_manifest["evaluator"]["same_checkpoint_as_agent"] = True
+    run_manifest["evaluator"]["same_revision_as_agent"] = (
+        evaluator_model.resolved_revision == agent_revision_at_evaluation
+    )
+    run_manifest["evaluator"]["warmup_smoke_test"] = evaluator_warmup
     run_manifest["configuration_note"] = (
         "ResearchSettings values below are read in the evaluation controller. The deployed worker's "
         "effective search/retrieval settings are not exposed by its warm-up response and are not assumed "
