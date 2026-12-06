@@ -9,7 +9,7 @@ def test_modal_cost_estimate_breaks_down_gpu_cpu_and_memory() -> None:
     result = estimate_modal_compute_cost(
         10.0,
         gpu="NVIDIA L4",
-        gpu_usd_per_second=0.000222,
+        gpu_usd_per_second=0.000206,
         requested_cpu_physical_cores=8,
         cpu_usd_per_core_second=0.0000131,
         requested_memory_gib=32,
@@ -30,7 +30,7 @@ def test_modal_cost_estimate_rejects_invalid_duration(seconds: float) -> None:
         estimate_modal_compute_cost(
             seconds,
             gpu="NVIDIA L4",
-            gpu_usd_per_second=0.000222,
+            gpu_usd_per_second=0.000206,
             requested_cpu_physical_cores=8,
             cpu_usd_per_core_second=0.0000131,
             requested_memory_gib=32,
