@@ -729,6 +729,14 @@ def execute_production_frames_batch(
         max_input_tokens=20000,
         enable_thinking=False,
     )
+    if (
+        evaluator_model.model_id != agent_model_id
+        or evaluator_model.resolved_revision != agent_revision_at_evaluation
+    ):
+        raise RuntimeError(
+            "The automated evaluator did not load the same Qwen3.5-4B checkpoint revision as production."
+        )
+
     evaluator_warmup_usage = ModelUsageAccumulator()
     with bind_model_usage_recorder(evaluator_warmup_usage.add):
         evaluator_warmup_output = evaluator_model.complete(
@@ -834,7 +842,9 @@ def execute_production_frames_batch(
     run_manifest["evaluator"]["model_id"] = DEFAULT_EVALUATOR_MODEL_ID
     run_manifest["evaluator"]["model_revision"] = evaluator_model.resolved_revision
     run_manifest["evaluator"]["role"] = "separate automated answer extractor and evidence judge"
-    run_manifest["evaluator"]["same_checkpoint_as_agent"] = True
+    run_manifest["evaluator"]["same_checkpoint_as_agent"] = (
+        evaluator_model.model_id == agent_model_id
+    )
     run_manifest["evaluator"]["same_revision_as_agent"] = (
         evaluator_model.resolved_revision == agent_revision_at_evaluation
     )
