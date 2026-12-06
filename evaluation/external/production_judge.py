@@ -176,17 +176,26 @@ def judge_frames_report(
             raise TypeError("Each citation claim review must be a JSON object.")
         claim_id = str(review.get("claim_id") or "")
         review_verdict = review.get("verdict")
+        # Keep malformed individual claim labels local to that claim. The question-level
+        # answer verdict remains scoreable, while invalid claims receive no support credit.
         if claim_id not in expected_claim_ids or claim_id in seen:
-            raise ValueError(f"Independent evaluator returned an unknown or duplicate claim ID: {claim_id}.")
+            continue
         if review_verdict not in {"supported", "contradicted", "insufficient_evidence", "uncited"}:
-            raise ValueError(f"Independent evaluator returned an invalid claim verdict for {claim_id}.")
+            review_verdict = "insufficient_evidence"
+            reason_suffix = " The judge emitted an invalid claim verdict; this claim was conservatively marked insufficient_evidence."
+        else:
+            reason_suffix = ""
         cited_ids = review.get("cited_source_ids") or []
         if not isinstance(cited_ids, list) or not all(isinstance(value, str) for value in cited_ids):
-            raise TypeError(f"Independent evaluator cited_source_ids must be strings for {claim_id}.")
+            cited_ids = []
+            if not reason_suffix:
+                reason_suffix = " The judge emitted malformed cited source IDs; no citation support was credited."
         evidence_quote = review.get("evidence_quote") or ""
         if not isinstance(evidence_quote, str):
-            raise TypeError(f"Independent evaluator evidence_quote must be text for {claim_id}.")
-        reason = str(review.get("reason") or "")
+            evidence_quote = ""
+            if not reason_suffix:
+                reason_suffix = " The judge emitted a non-text evidence quote; no citation support was credited."
+        reason = str(review.get("reason") or "") + reason_suffix
         allowed_cited_ids = {
             str(value)
             for value in expected_claims[claim_id].get("cited_source_ids", [])
