@@ -143,3 +143,62 @@ def test_parse_json_repairs_malformed_or_truncated_judge_output() -> None:
 ```''')
     assert isinstance(repaired, dict)
     assert repaired["answer_verdict"] == "correct"
+
+
+
+def test_invalid_claim_verdict_is_conservatively_downgraded_without_failing_question() -> None:
+    class InvalidVerdictJudge(FakeJudge):
+        def complete(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+            payload = json.loads(user_prompt)
+            self.calls.append(payload)
+            if len(self.calls) == 1:
+                return json.dumps({"predicted_answer": "Example City", "reason": "Found in report."})
+            return json.dumps({
+                "answer_verdict": "correct",
+                "answer_reason": "The extracted answer matches.",
+                "factual_correctness_score": 4,
+                "faithfulness_score": 3,
+                "faithfulness_reason": "Mostly supported.",
+                "citation_claim_reviews": [{
+                    "claim_id": "claim-1",
+                    "verdict": "unsupported_by_any_source",
+                    "cited_source_ids": ["S1"],
+                    "reason": "Unexpected label.",
+                    "evidence_quote": "Example City is the capital of Exampleland.",
+                }],
+            })
+
+    item = ExternalBenchmarkItem(
+        dataset_id="frames",
+        track="multi-hop QA",
+        task_id="13",
+        question="Which city is the capital of Exampleland?",
+        reference_answer="Example City",
+        annotation_type="dataset-provided labels",
+        annotations={},
+    )
+    report = {
+        "answer": "The capital is Example City.",
+        "claims": [{
+            "claim_id": "claim-1",
+            "claim": "Example City is the capital of Exampleland.",
+            "cited_sources": ["S1"],
+        }],
+        "sources": [{
+            "id": "S1",
+            "title": "Example",
+            "url": "https://example.org",
+            "retrieved_excerpt": "Example City is the capital of Exampleland.",
+        }],
+        "claim_verifications": [],
+    }
+    result = judge_frames_report(
+        item,
+        report,
+        InvalidVerdictJudge(),
+        judge_model_id="Qwen/Qwen3-1.7B",
+        judge_revision="test-revision",
+    )
+    assert result["judgment"]["answer_verdict"] == "correct"
+    assert result["judgment"]["citation_claim_reviews"][0]["verdict"] == "insufficient_evidence"
+    assert result["judgment"]["citation_support_rate"] == 0.0
