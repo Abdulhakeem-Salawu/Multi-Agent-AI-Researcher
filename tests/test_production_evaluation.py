@@ -196,3 +196,42 @@ def test_component_phase_timings_are_derived_from_progress_event_timestamps() ->
 
 def test_component_phase_timings_return_none_when_events_are_missing() -> None:
     assert _component_phase_timings([])["search_activity_window"] is None
+
+
+
+def test_summary_reports_denominators_when_one_judge_fails() -> None:
+    scored = score_frames_production_report(make_item(), make_execution())
+    good_row = {
+        "dataset_id": "frames",
+        "task_id": "1",
+        "status": "completed",
+        "evaluation_status": "scored",
+        "reasoning_types": ["multi-hop"],
+        "evaluator_model_id": "axteam/Qwen3.5-4B-AWQ-4bit",
+        "evaluator_model_revision": "immutable-evaluator-sha",
+        "metrics": scored["metrics"],
+    }
+    unjudged_row = {
+        **good_row,
+        "task_id": "2",
+        "evaluation_status": "judge_failed",
+        "metrics": {
+            **scored["metrics"],
+            "end_to_end_answer": {"exact_match": None, "token_f1": None},
+            "independent_judge": {
+                **scored["metrics"]["independent_judge"],
+                "answer_verdict": None,
+                "factual_correctness_score": None,
+                "faithfulness_score": None,
+            },
+        },
+    }
+    summary = summarize_production_frames_run([good_row, good_row, unjudged_row])
+    answer = summary["end_to_end_answer_metrics"]
+
+    assert answer["reference_scored_count"] == 2
+    assert answer["semantic_judged_count"] == 2
+    assert answer["semantic_judge_coverage_rate"] == round(2 / 3, 6)
+    assert answer["factual_correctness_judged_count"] == 2
+    assert answer["faithfulness_judged_count"] == 2
+    assert answer["judge_failure_count"] == 1
