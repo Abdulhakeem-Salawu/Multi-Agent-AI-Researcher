@@ -874,7 +874,10 @@ def run_production_frames_experiment(
             "model_id": evaluator_model_id,
             "resolved_revision": evaluator_model_revision,
             "role": "independent_answer_extraction_and_evidence_judgment",
-            "independence": "separate checkpoint from the production agent; automated not human",
+            "independence": (
+                "separate evaluator instance, prompt and scoring stage; same Qwen3.5-4B checkpoint "
+                "as the production agent; automated not human-adjudicated"
+            ),
         },
         "scoring_notes": {
             "gold_scored": [
