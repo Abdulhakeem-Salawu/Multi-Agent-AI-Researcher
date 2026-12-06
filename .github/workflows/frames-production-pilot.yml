@@ -5,9 +5,6 @@ on:
     branches:
       - evaluation/production-frames-baseline
     paths:
-      - evaluation/external/production_runner.py
-      - evaluation/external/production_judge.py
-      - evaluation/external/modal_app.py
       - .github/workflows/frames-production-pilot.yml
   workflow_dispatch:
 
@@ -16,7 +13,7 @@ permissions:
 
 concurrency:
   group: frames-production-pilot
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   pilot:
