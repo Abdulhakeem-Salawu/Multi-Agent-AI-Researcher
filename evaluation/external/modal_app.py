@@ -30,6 +30,10 @@ load_dotenv()
 APP_NAME = "multi-agent-ai-researcher-benchmarks"
 VOLUME_NAME = "multi-agent-ai-research-benchmarks"
 QWEN_CACHE_VOLUME_NAME = "multi-agent-ai-research-qwen-cache"
+EVALUATOR_CACHE_VOLUME_NAME = "multi-agent-ai-research-frames-judge-cache"
+PRODUCTION_APP_NAME = "multi-agent-ai-researcher"
+PRODUCTION_PROGRESS_STORE_NAME = "multi-agent-ai-research-progress"
+DEFAULT_EVALUATOR_MODEL_ID = "Qwen/Qwen3-1.7B"
 DEFAULT_MODEL_ID = "Qwen/Qwen3-1.7B"
 VOLUME_ROOT = Path("/mnt/research-benchmarks")
 DATA_ROOT = VOLUME_ROOT / "data" / "external"
