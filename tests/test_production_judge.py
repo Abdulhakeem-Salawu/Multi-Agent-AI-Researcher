@@ -242,3 +242,97 @@ def test_answer_extractor_rejects_non_verbatim_span() -> None:
     else:
         raise AssertionError("Non-verbatim extracted answer should be rejected.")
 
+
+
+
+def test_final_answer_fallback_preserves_deterministic_score_after_extractor_output_failure() -> None:
+    class FallbackJudge:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def complete(self, system_prompt: str, user_prompt: str, temperature: float = 0.0) -> str:
+            payload = json.loads(user_prompt)
+            self.calls.append(payload)
+            if payload.get("task") == "extract_answer_span":
+                return "I could not produce the requested structured response."
+            assert payload["predicted_answer_extracted_verbatim"] == "111 years"
+            assert payload["reference_answer"] == "87"
+            return json.dumps({
+                "answer_verdict": "incorrect",
+                "answer_reason": "111 years does not match 87.",
+                "factual_correctness_score": 0,
+                "faithfulness_score": 1,
+                "faithfulness_reason": "The calculation is unsupported.",
+                "citation_claim_reviews": [],
+            })
+
+    item = ExternalBenchmarkItem(
+        dataset_id="frames",
+        track="multi-hop QA",
+        task_id="15",
+        question="How many years earlier?",
+        reference_answer="87",
+        annotation_type="dataset-provided labels",
+        annotations={},
+    )
+    report = {
+        "answer": (
+            "An earlier calculation suggested **101 years**.\n"
+            "**Final Answer Formulation:**\n"
+            "The final answer is **111 years** based on the calculation."
+        ),
+        "claims": [],
+        "sources": [],
+        "claim_verifications": [],
+    }
+    judge = FallbackJudge()
+    result = judge_frames_report(
+        item,
+        report,
+        judge,
+        judge_model_id="axteam/Qwen3.5-4B-AWQ-4bit",
+        judge_revision="immutable-test-revision",
+    )
+
+    assert len(judge.calls) == 2
+    assert result["predicted_answer"] == "111 years"
+    assert result["extractor_type"] == "deterministic_explicit_final_answer_fallback"
+    assert "no JSON object" in result["extraction_fallback_error"]
+    assert result["judgment"]["answer_verdict"] == "incorrect"
+    assert result["judge_status"] == "completed"
+
+
+def test_answer_span_survives_when_second_stage_semantic_judge_fails() -> None:
+    class StageTwoFailureJudge(FakeJudge):
+        def complete(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+            payload = json.loads(user_prompt)
+            self.calls.append(payload)
+            if payload.get("task") == "extract_answer_span":
+                return json.dumps({
+                    "predicted_answer": "Example City",
+                    "extraction_reason": "Copied verbatim.",
+                })
+            return "Structured evaluation unavailable."
+
+    item = ExternalBenchmarkItem(
+        dataset_id="frames",
+        track="multi-hop QA",
+        task_id="16",
+        question="Which city is the capital of Exampleland?",
+        reference_answer="Example City",
+        annotation_type="dataset-provided labels",
+        annotations={},
+    )
+    report = {"answer": "The capital is Example City.", "claims": [], "sources": []}
+    result = judge_frames_report(
+        item,
+        report,
+        StageTwoFailureJudge(),
+        judge_model_id="axteam/Qwen3.5-4B-AWQ-4bit",
+        judge_revision="immutable-test-revision",
+    )
+
+    assert result["predicted_answer"] == "Example City"
+    assert result["judge_status"] == "failed"
+    assert result["judgment"]["answer_verdict"] is None
+    assert "no JSON object" in result["judge_error"]
