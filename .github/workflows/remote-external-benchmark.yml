@@ -1,12 +1,6 @@
 name: remote-external-benchmark
 
 on:
-  push:
-    branches:
-      - evaluation/production-frames-baseline
-    paths:
-      - .github/workflows/remote-external-benchmark.yml
-      - evaluation/external/modal_app.py
   workflow_dispatch:
     inputs:
       dataset_id:
