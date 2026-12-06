@@ -546,3 +546,319 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
             ),
         },
     }
+
+
+def _event_counts(progress: dict[str, Any]) -> dict[str, int]:
+    counts: Counter[str] = Counter()
+    for event in progress.get("events") or []:
+        if isinstance(event, dict) and event.get("type"):
+            counts[str(event["type"])] += 1
+    return dict(sorted(counts.items()))
+
+
+def _worker_execution_seconds(progress: dict[str, Any]) -> float | None:
+    events = [
+        event for event in (progress.get("events") or [])
+        if isinstance(event, dict) and event.get("type") in {"worker_started", "worker_completed"}
+    ]
+    start = next((event for event in events if event.get("type") == "worker_started"), None)
+    end = next((event for event in events if event.get("type") == "worker_completed"), None)
+    if not start or not end:
+        return None
+    try:
+        started = datetime.fromisoformat(str(start["created_at"]).replace("Z", "+00:00"))
+        finished = datetime.fromisoformat(str(end["created_at"]).replace("Z", "+00:00"))
+        return round(max(0.0, (finished - started).total_seconds()), 3)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def run_production_frames_experiment(
+    records: list[ExternalBenchmarkItem],
+    input_path: str | Path,
+    output_dir: str | Path,
+    *,
+    limit: int,
+    offset: int = 0,
+    seed: int = 42,
+    k: int = 10,
+    agent_model_id: str,
+    agent_model_revision: str,
+    evaluator_model_id: str,
+    evaluator_model_revision: str,
+    source_commit: str | None,
+    call_research: Callable[[ExternalBenchmarkItem, str], tuple[dict[str, Any], dict[str, Any]]],
+    extract_answer: Callable[[ExternalBenchmarkItem, dict[str, Any]], dict[str, Any]],
+) -> dict[str, Any]:
+    """Run a contiguous FRAMES slice through the deployed production Modal worker."""
+    if offset < 0:
+        raise ValueError("offset must be non-negative.")
+    if limit < 1 or k < 1:
+        raise ValueError("limit and k must be positive.")
+    if len(records) != 824:
+        raise ValueError(f"Expected the complete 824-question FRAMES split; received {len(records)} records.")
+    selected = records[offset:offset + limit]
+    if not selected:
+        raise ValueError("The selected FRAMES batch is empty.")
+    if len({item.task_id for item in records}) != 824:
+        raise ValueError("FRAMES record IDs are not unique; refusing to run the benchmark.")
+
+    source_path = Path(input_path)
+    destination = Path(output_dir)
+    destination.mkdir(parents=True, exist_ok=True)
+    predictions_path = destination / "predictions.jsonl"
+    summary_path = destination / "summary.json"
+    manifest_path = destination / "run_manifest.json"
+    if predictions_path.exists() or manifest_path.exists():
+        raise FileExistsError(f"Run output already exists at {destination}; choose a new batch directory.")
+
+    input_manifest_path = source_path.with_name(source_path.name + ".manifest.json")
+    upstream_manifest = (
+        json.loads(input_manifest_path.read_text(encoding="utf-8"))
+        if input_manifest_path.is_file() else None
+    )
+    manifest = {
+        "dataset_id": "frames",
+        "dataset_split": "test",
+        "dataset_record_count": len(records),
+        "selected_task_ids": [item.task_id for item in selected],
+        "sample_strategy": "complete_split_contiguous_original_order",
+        "sample_seed": seed,
+        "offset": offset,
+        "limit": limit,
+        "retrieval_k": k,
+        "input_path": str(source_path),
+        "input_sha256": _sha256(source_path),
+        "upstream_input_manifest": upstream_manifest,
+        "source_commit": source_commit,
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "agent": {
+            "runtime": "deployed_production_modal_worker",
+            "application": "multi-agent-ai-researcher",
+            "worker_class": "SnapshotEnabledResearchWorker",
+            "model_id": agent_model_id,
+            "resolved_revision": agent_model_revision,
+            "serving_engine": "vLLM",
+            "quantization": "AWQ INT4",
+            "activation_dtype": "BF16",
+            "speculative_decoding": "Qwen3.5 MTP, one token",
+            "gpu": "Modal L4",
+            "context_length": 32768,
+            "max_sequences_per_worker": 8,
+        },
+        "evaluator": {
+            "model_id": evaluator_model_id,
+            "resolved_revision": evaluator_model_revision,
+            "role": "independent_answer_extraction_and_evidence_judgment",
+            "independence": "separate checkpoint from the production agent; automated not human",
+        },
+        "scoring_notes": {
+            "gold_scored": [
+                "FRAMES normalized exact match",
+                "FRAMES token F1",
+                "retrieval precision/recall/MRR/nDCG and hit rate against FRAMES relevant Wikipedia article URLs",
+                "category-level answer metrics using FRAMES multi-label reasoning types",
+            ],
+            "model_judged": [
+                "semantic answer verdict",
+                "factual correctness rubric score",
+                "faithfulness rubric score",
+                "claim-to-evidence and citation support judgments",
+            ],
+            "diagnostic_only": [
+                "planning facets and query coverage",
+                "citation ID integrity",
+                "agent verifier statuses and evidence-span self-consistency",
+                "constraint extraction and constraint audit",
+                "production report self-review",
+                "search progress and workflow timings",
+            ],
+            "limitations": (
+                "FRAMES has no gold plans, claim labels, adjudicated citation-to-claim supports or gold constraints. "
+                "Verifier precision/recall cannot be computed from FRAMES labels alone. The independent judge is "
+                "model-assisted and not human-adjudicated."
+            ),
+        },
+        "status": "running",
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
+
+    with predictions_path.open("w", encoding="utf-8") as output:
+        for item in selected:
+            request_id = f"frames-{uuid.uuid4().hex}"
+            started_at = datetime.now(timezone.utc).isoformat()
+            started = time.perf_counter()
+            row: dict[str, Any] = {
+                "dataset_id": "frames",
+                "task_id": item.task_id,
+                "question": item.question,
+                "reference_answer": item.reference_answer,
+                "reasoning_types": (item.annotations or {}).get("reasoning_types", []),
+                "relevant_article_urls": (item.annotations or {}).get("relevant_article_urls", []),
+                "request_id": request_id,
+                "started_at": started_at,
+                "agent_model_id": agent_model_id,
+                "agent_model_revision": agent_model_revision,
+                "evaluator_model_id": evaluator_model_id,
+                "evaluator_model_revision": evaluator_model_revision,
+            }
+            try:
+                report, progress = call_research(item, request_id)
+                if not isinstance(report, dict) or not isinstance(progress, dict):
+                    raise TypeError("Production research callback must return report and progress objects.")
+                try:
+                    extraction = extract_answer(item, report)
+                    if not isinstance(extraction, dict):
+                        raise TypeError("Evaluator callback must return a dictionary.")
+                except Exception as judge_error:
+                    extraction = {
+                        "predicted_answer": "",
+                        "judge_status": "failed",
+                        "judge_error": f"{type(judge_error).__name__}: {judge_error}",
+                        "extractor_model": evaluator_model_id,
+                        "extractor_revision": evaluator_model_revision,
+                        "extractor_type": "independent_model_answer_extraction_failed",
+                        "judge_type": "independent_model_llm_judge",
+                    }
+
+                events = list(progress.get("events") or [])
+                scored = score_frames_production_report(
+                    item,
+                    {"report": report, "answer_extraction": extraction},
+                    k=k,
+                    progress_events=events,
+                )
+                timings = progress.get("timings") if isinstance(progress.get("timings"), dict) else {}
+                total_wall_seconds = round(time.perf_counter() - started, 3)
+                scored["metrics"]["operational_diagnostics"] = {
+                    "total_wall_seconds_including_modal_queue": total_wall_seconds,
+                    "queue_to_worker_seconds": timings.get("queue_to_worker_seconds"),
+                    "worker_execution_seconds": _worker_execution_seconds(progress),
+                    "worker_phase_timings_seconds": timings,
+                    "progress_event_counts": _event_counts(progress),
+                    "agent_token_usage": None,
+                    "agent_token_usage_status": (
+                        "unavailable: deployed adapter discards vLLM usage fields; the production worker "
+                        "API does not expose per-request prompt/completion token counts"
+                    ),
+                    "cost": None,
+                    "cost_status": "unavailable: no request-level billing attribution",
+                }
+                row.update({
+                    "status": "completed",
+                    "evaluation_status": "judge_failed" if extraction.get("judge_status") == "failed" else "scored",
+                    "report": report,
+                    "answer_extraction": extraction,
+                    "metrics": scored["metrics"],
+                    "retrieved_source_urls": scored["retrieved_source_urls"],
+                    "predicted_answer": scored["predicted_answer"],
+                    "progress_status": progress.get("status"),
+                    "progress_stage": progress.get("stage"),
+                    "progress_events": events,
+                    "worker_timings": timings,
+                })
+            except Exception as exc:
+                error_type = type(exc).__name__
+                message = str(exc)
+                lowered = f"{error_type} {message}".lower()
+                failure_class = (
+                    "infrastructure"
+                    if any(token in lowered for token in (
+                        "timeout", "connection", "modal", "503", "429", "unavailable",
+                        "network", "resourceexhausted", "deadline",
+                    ))
+                    else "agent_or_workflow"
+                )
+                row.update({
+                    "status": "failed",
+                    "failure_class": failure_class,
+                    "error": f"{error_type}: {message}",
+                    "total_wall_seconds_including_modal_queue": round(time.perf_counter() - started, 3),
+                })
+            row["finished_at"] = datetime.now(timezone.utc).isoformat()
+            output.write(json.dumps(row, ensure_ascii=False) + "\\n")
+            output.flush()
+
+    with predictions_path.open("r", encoding="utf-8") as handle:
+        all_rows = [json.loads(line) for line in handle if line.strip()]
+    summary = summarize_production_frames_run(all_rows)
+    latency_values = sorted(
+        float(row["metrics"]["operational_diagnostics"]["total_wall_seconds_including_modal_queue"])
+        for row in all_rows
+        if row.get("status") == "completed"
+        and isinstance(row.get("metrics", {}).get("operational_diagnostics", {}).get("total_wall_seconds_including_modal_queue"), (int, float))
+    )
+
+    def percentile(values: list[float], quantile: float) -> float | None:
+        if not values:
+            return None
+        position = (len(values) - 1) * quantile
+        lower = int(position)
+        upper = min(lower + 1, len(values) - 1)
+        fraction = position - lower
+        return round(values[lower] * (1 - fraction) + values[upper] * fraction, 3)
+
+    summary["latency_diagnostics"] = {
+        "mean_total_wall_seconds_including_modal_queue": _average(latency_values),
+        "median_total_wall_seconds": percentile(latency_values, 0.50),
+        "p95_total_wall_seconds": percentile(latency_values, 0.95),
+        "mean_queue_to_worker_seconds": _average([
+            float(row["metrics"]["operational_diagnostics"]["queue_to_worker_seconds"])
+            for row in all_rows
+            if row.get("status") == "completed"
+            and isinstance(row.get("metrics", {}).get("operational_diagnostics", {}).get("queue_to_worker_seconds"), (int, float))
+        ]),
+        "mean_worker_execution_seconds": _average([
+            float(row["metrics"]["operational_diagnostics"]["worker_execution_seconds"])
+            for row in all_rows
+            if row.get("status") == "completed"
+            and isinstance(row.get("metrics", {}).get("operational_diagnostics", {}).get("worker_execution_seconds"), (int, float))
+        ]),
+        "search_execution_time": None,
+        "retrieval_execution_time": None,
+        "model_inference_time": None,
+        "agent_tokens": None,
+        "cost_per_question": None,
+        "limitations": (
+            "End-to-end wall time and worker queue/phase timings are captured. Per-search, per-retrieval, "
+            "per-LLM timing and token usage are not exposed through the current production worker API/progress payload."
+        ),
+    }
+    summary["component_execution_event_counts"] = {
+        name: sum(
+            int(row.get("metrics", {}).get("operational_diagnostics", {}).get("progress_event_counts", {}).get(name, 0))
+            for row in all_rows if row.get("status") == "completed"
+        )
+        for name in sorted({
+            key
+            for row in all_rows if row.get("status") == "completed"
+            for key in row.get("metrics", {}).get("operational_diagnostics", {}).get("progress_event_counts", {})
+        })
+    }
+    summary["source_manifest_sha256"] = manifest["input_sha256"]
+    summary["batch_question_ids"] = manifest["selected_task_ids"]
+    summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
+    manifest.update({
+        "finished_at": datetime.now(timezone.utc).isoformat(),
+        "status": "completed" if not summary["failed_count"] else "completed_with_failures",
+        "completed_count": summary["completed_count"],
+        "failed_count": summary["failed_count"],
+        "predictions_path": str(predictions_path),
+        "summary_path": str(summary_path),
+    })
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
+    return {
+        "status": manifest["status"],
+        "summary": summary,
+        "run_manifest_path": str(manifest_path),
+        "predictions_path": str(predictions_path),
+        "summary_path": str(summary_path),
+    }
