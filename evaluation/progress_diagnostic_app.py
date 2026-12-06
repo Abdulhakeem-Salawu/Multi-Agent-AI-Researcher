@@ -83,14 +83,43 @@ def inspect_progress() -> dict[str, Any]:
                                     if not line.strip():
                                         continue
                                     row = json.loads(line)
+                                    metrics = row.get("metrics") or {}
+                                    production_model = metrics.get("production_model") or {}
+                                    production_usage = metrics.get("production_model_usage") or {}
+                                    production_cost = metrics.get("production_model_cost") or {}
+                                    extraction = row.get("answer_extraction") or {}
+                                    evaluator_usage = extraction.get("judge_usage") or {}
                                     prediction_rows.append({
                                         "task_id": row.get("task_id"),
                                         "status": row.get("status"),
                                         "evaluation_status": row.get("evaluation_status"),
-                                        "agent_model_id": row.get("agent_model_id"),
-                                        "evaluator_model_id": row.get("evaluator_model_id"),
+                                        "agent_model_id": (
+                                            production_model.get("model_id") or row.get("agent_model_id")
+                                        ),
+                                        "agent_model_revision": (
+                                            production_model.get("resolved_hugging_face_revision")
+                                            or row.get("agent_model_revision")
+                                        ),
+                                        "agent_deployment_commit": (
+                                            production_model.get("deployment_commit")
+                                            or row.get("agent_deployment_commit")
+                                        ),
+                                        "agent_prompt_tokens": production_usage.get("prompt_tokens"),
+                                        "agent_completion_tokens": production_usage.get("completion_tokens"),
+                                        "agent_total_tokens": production_usage.get("total_tokens"),
+                                        "agent_usage_status": production_usage.get("usage_status"),
+                                        "estimated_compute_cost_usd": production_cost.get(
+                                            "estimated_total_compute_cost_usd"
+                                        ),
+                                        "cost_status": production_cost.get("estimate_status"),
+                                        "evaluator_model_id": (
+                                            evaluator_usage.get("model_id") or row.get("evaluator_model_id")
+                                        ),
+                                        "evaluator_model_revision": evaluator_usage.get("model_revision"),
+                                        "evaluator_total_tokens": evaluator_usage.get("total_tokens"),
+                                        "evaluator_usage_status": evaluator_usage.get("usage_status"),
                                         "predicted_answer_present": bool(row.get("predicted_answer")),
-                                        "judge_error": row.get("answer_extraction", {}).get("judge_error"),
+                                        "judge_error": extraction.get("judge_error"),
                                         "error": row.get("error"),
                                     })
                         except (OSError, json.JSONDecodeError):
@@ -106,11 +135,15 @@ def inspect_progress() -> dict[str, Any]:
                     "predictions": prediction_rows,
                     "files": files,
                 })
+    pilot_dirs.sort(
+        key=lambda item: item.get("manifest_started_at") or "",
+        reverse=True,
+    )
     return {
         "captured_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
         "matching_request_count": len(rows),
-        "requests": sorted(rows, key=lambda row: row["updated_at"] or ""),
-        "benchmark_run_directories": pilot_dirs,
+        "requests": sorted(rows, key=lambda row: row["updated_at"] or "", reverse=True),
+        "benchmark_run_directories": pilot_dirs[:20],
     }
 
 
