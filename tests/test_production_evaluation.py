@@ -3,6 +3,7 @@ from __future__ import annotations
 from evaluation.external.models import ExternalBenchmarkItem
 from evaluation.external.production_runner import (
     _canonical_article_url,
+    _component_phase_timings,
     score_frames_production_report,
     select_frames_sample,
     summarize_production_frames_run,
@@ -148,3 +149,34 @@ def test_canonical_wikipedia_url_matching_is_strict_but_normalizes_common_varian
     assert _canonical_article_url(desktop) == _canonical_article_url(www)
     assert _canonical_article_url(desktop) != _canonical_article_url(unrelated)
     assert _canonical_article_url("https://example.com/wiki/Example_City") != _canonical_article_url(desktop)
+
+
+
+def test_component_phase_timings_are_derived_from_progress_event_timestamps() -> None:
+    events = [
+        {"type": "worker_started", "created_at": "2026-01-01T12:00:00+00:00"},
+        {"type": "research_brief", "created_at": "2026-01-01T12:00:02+00:00"},
+        {"type": "search_started", "created_at": "2026-01-01T12:00:03+00:00"},
+        {"type": "sources_found", "created_at": "2026-01-01T12:00:09+00:00"},
+        {"type": "evidence_ranked", "created_at": "2026-01-01T12:00:10+00:00"},
+        {"type": "interim_findings", "created_at": "2026-01-01T12:00:15+00:00"},
+        {"type": "claims_extracted", "created_at": "2026-01-01T12:00:16+00:00"},
+        {"type": "claim_verified", "created_at": "2026-01-01T12:00:20+00:00", "status": "supported"},
+        {"type": "claim_verified", "created_at": "2026-01-01T12:00:21+00:00", "status": "unsupported"},
+        {"type": "report_review", "created_at": "2026-01-01T12:00:22+00:00"},
+        {"type": "report_ready", "created_at": "2026-01-01T12:00:23+00:00"},
+        {"type": "worker_completed", "created_at": "2026-01-01T12:00:24+00:00"},
+    ]
+    timings = _component_phase_timings(events)
+
+    assert timings["worker_start_to_research_brief"] == 2.0
+    assert timings["research_brief_to_first_search"] == 1.0
+    assert timings["search_activity_window"] == 6.0
+    assert timings["first_evidence_ranking_to_draft"] == 5.0
+    assert timings["claim_extraction_to_last_verification"] == 5.0
+    assert timings["report_review_to_report_ready"] == 1.0
+    assert timings["worker_total_from_progress_events"] == 24.0
+
+
+def test_component_phase_timings_return_none_when_events_are_missing() -> None:
+    assert _component_phase_timings([])["search_activity_window"] is None
