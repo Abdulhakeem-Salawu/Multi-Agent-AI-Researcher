@@ -1,0 +1,173 @@
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Protocol
+
+from .models import ExternalBenchmarkItem
+
+
+class JudgeModel(Protocol):
+    def complete(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str: ...
+
+
+def _parse_json(raw: str) -> dict[str, Any]:
+    value = raw.strip()
+    if value.startswith("```"):
+        value = re.sub(r"^```(?:json)?s*", "", value, flags=re.IGNORECASE)
+        value = re.sub(r"s*```$", "", value)
+    start, end = value.find("{"), value.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("Independent evaluator returned no JSON object.")
+    parsed = json.loads(value[start:end + 1])
+    if not isinstance(parsed, dict):
+        raise TypeError("Independent evaluator output must be a JSON object.")
+    return parsed
+
+
+def judge_frames_report(
+    item: ExternalBenchmarkItem,
+    report: dict[str, Any],
+    judge: JudgeModel,
+    *,
+    judge_model_id: str,
+    judge_revision: str,
+) -> dict[str, Any]:
+    """Extract and independently assess an already-generated report; never feed labels to the agent."""
+    if item.dataset_id != "frames":
+        raise ValueError("The independent FRAMES evaluator only accepts FRAMES records.")
+
+    sources = []
+    for source in report.get("sources") or []:
+        if not isinstance(source, dict):
+            continue
+        sources.append({
+            "source_id": str(source.get("id") or ""),
+            "title": str(source.get("title") or "")[:300],
+            "url": str(source.get("url") or ""),
+            "published_date": source.get("published_date"),
+            "retrieved_excerpt": str(source.get("retrieved_excerpt") or "")[:3500],
+        })
+
+    claims = []
+    for index, claim in enumerate(report.get("claims") or [], start=1):
+        if not isinstance(claim, dict):
+            continue
+        claims.append({
+            "claim_id": str(claim.get("claim_id") or f"claim-{index}"),
+            "claim": str(claim.get("claim") or "")[:1600],
+            "cited_source_ids": claim.get("cited_sources") or [],
+            "agent_lexical_status": claim.get("status"),
+        })
+
+    # This reference answer is available only to the evaluator after the production
+    # report is complete. It is never passed to the research graph or search agents.
+    payload = {
+        "question": item.question,
+        "reference_answer": item.reference_answer,
+        "generated_report": str(report.get("answer") or "")[:18000],
+        "generated_claims": claims[:30],
+        "sources_and_retrieved_excerpts": sources[:12],
+        "agent_claim_verifications": [
+            {
+                "claim": str(row.get("claim") or "")[:800],
+                "status": row.get("status"),
+                "supporting_evidence": row.get("supporting_evidence") or [],
+                "contradicting_evidence": row.get("contradicting_evidence") or [],
+            }
+            for row in (report.get("claim_verifications") or [])[:30]
+            if isinstance(row, dict)
+        ],
+    }
+
+    system_prompt = (
+        "You are an independent evaluator of a completed research report. The report was generated "
+        "before you saw the reference answer. Evaluate only the supplied report and retrieved excerpts. "
+        "Do not solve the question independently using outside knowledge. Do not assume the agent's "
+        "verification labels are correct. Return one JSON object only with these keys: "
+        "predicted_answer (string), answer_verdict (correct|partial|incorrect|unanswerable|ambiguous), "
+        "answer_reason (string), factual_correctness_score (integer 0-4), "
+        "faithfulness_score (integer 0-4), faithfulness_reason (string), "
+        "citation_claim_reviews (array). Each citation_claim_reviews item must contain claim_id, "
+        "verdict (supported|contradicted|insufficient_evidence|uncited), cited_source_ids (array), "
+        "reason (string), and evidence_quote (exact quote from a supplied excerpt or empty string). "
+        "Only use supported when a supplied excerpt directly supports the claim with its qualifiers. "
+        "Use insufficient_evidence when excerpts do not establish the claim. Do not award support for "
+        "topical similarity. Factual correctness scoring: 4 fully correct, 3 mostly correct with minor "
+        "omission, 2 materially incomplete or mixed, 1 mostly incorrect, 0 incorrect/unanswerable. "
+        "Faithfulness scoring: 4 all material claims directly grounded, 3 mostly grounded, 2 mixed, "
+        "1 mostly unsupported, 0 fundamentally ungrounded. Extract the answer from the generated report "
+        "only; do not add facts that are absent from it."
+    )
+    raw = judge.complete(system_prompt, json.dumps(payload, ensure_ascii=False), temperature=0.0)
+    result = _parse_json(raw)
+
+    predicted_answer = result.get("predicted_answer")
+    verdict = result.get("answer_verdict")
+    if not isinstance(predicted_answer, str):
+        raise TypeError("Independent evaluator predicted_answer must be a string.")
+    if verdict not in {"correct", "partial", "incorrect", "unanswerable", "ambiguous"}:
+        raise ValueError("Independent evaluator returned an unknown answer_verdict.")
+
+    scores: dict[str, int] = {}
+    for field in ("factual_correctness_score", "faithfulness_score"):
+        value = result.get(field)
+        if type(value) is not int or value < 0 or value > 4:
+            raise ValueError(f"Independent evaluator {field} must be an integer from 0 to 4.")
+        scores[field] = value
+
+    expected_claim_ids = {row["claim_id"] for row in claims}
+    reviews = result.get("citation_claim_reviews")
+    if not isinstance(reviews, list):
+        raise TypeError("Independent evaluator citation_claim_reviews must be a list.")
+    cleaned_reviews = []
+    seen: set[str] = set()
+    for review in reviews:
+        if not isinstance(review, dict):
+            raise TypeError("Each citation claim review must be a JSON object.")
+        claim_id = str(review.get("claim_id") or "")
+        review_verdict = review.get("verdict")
+        if claim_id not in expected_claim_ids or claim_id in seen:
+            raise ValueError(f"Independent evaluator returned an unknown or duplicate claim ID: {claim_id}.")
+        if review_verdict not in {"supported", "contradicted", "insufficient_evidence", "uncited"}:
+            raise ValueError(f"Independent evaluator returned an invalid claim verdict for {claim_id}.")
+        cited_ids = review.get("cited_source_ids") or []
+        if not isinstance(cited_ids, list) or not all(isinstance(value, str) for value in cited_ids):
+            raise TypeError(f"Independent evaluator cited_source_ids must be strings for {claim_id}.")
+        evidence_quote = review.get("evidence_quote") or ""
+        if not isinstance(evidence_quote, str):
+            raise TypeError(f"Independent evaluator evidence_quote must be text for {claim_id}.")
+        cleaned_reviews.append({
+            "claim_id": claim_id,
+            "verdict": review_verdict,
+            "cited_source_ids": cited_ids,
+            "reason": str(review.get("reason") or ""),
+            "evidence_quote": evidence_quote,
+        })
+        seen.add(claim_id)
+
+    return {
+        "predicted_answer": predicted_answer.strip(),
+        "judgment": {
+            "answer_verdict": verdict,
+            "answer_reason": str(result.get("answer_reason") or ""),
+            "factual_correctness_score": scores["factual_correctness_score"],
+            "faithfulness_score": scores["faithfulness_score"],
+            "faithfulness_reason": str(result.get("faithfulness_reason") or ""),
+            "citation_claim_reviews": cleaned_reviews,
+            "claims_expected_for_judgment": len(claims),
+            "claims_judged": len(cleaned_reviews),
+            "unjudged_claim_ids": sorted(expected_claim_ids - seen),
+            "judge_model": judge_model_id,
+            "judge_revision": judge_revision,
+            "judge_type": "independent_model_llm_judge",
+            "judge_limitations": (
+                "Automated assessment by a separate Qwen3-1.7B checkpoint. It is not human-adjudicated "
+                "ground truth and may make evaluator errors."
+            ),
+        },
+        "extractor_model": judge_model_id,
+        "extractor_revision": judge_revision,
+        "extractor_type": "independent_model_answer_extraction",
+        "judge_type": "independent_model_llm_judge",
+    }
