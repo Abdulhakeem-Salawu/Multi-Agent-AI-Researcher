@@ -14,15 +14,8 @@ class FakeJudge:
         payload = json.loads(user_prompt)
         self.calls.append(payload)
         assert "Example City" not in payload["question"]
-        if len(self.calls) == 1:
-            assert "reference_answer" not in payload
-            return json.dumps({
-                "predicted_answer": "Example City",
-                "reason": "The report explicitly states the city.",
-            })
-
         assert payload["reference_answer"] == "Example City"
-        assert payload["predicted_answer_extracted_without_gold"] == "Example City"
+        assert payload["production_report_answer_verbatim"] == "The capital is Example City [S1]."
         return json.dumps({
             "answer_verdict": "correct",
             "answer_reason": "The frozen extracted answer matches the reference.",
@@ -39,7 +32,7 @@ class FakeJudge:
         })
 
 
-def test_independent_frames_judge_extracts_without_gold_before_scoring() -> None:
+def test_independent_frames_judge_freezes_report_answer_before_gold_scoring() -> None:
     item = ExternalBenchmarkItem(
         dataset_id="frames",
         track="multi-hop QA",
@@ -72,9 +65,9 @@ def test_independent_frames_judge_extracts_without_gold_before_scoring() -> None
         judge_model_id="Qwen/Qwen3-1.7B",
         judge_revision="test-revision",
     )
-    assert len(fake_judge.calls) == 2
-    assert "reference_answer" not in fake_judge.calls[0]
-    assert fake_judge.calls[1]["reference_answer"] == "Example City"
+    assert len(fake_judge.calls) == 1
+    assert fake_judge.calls[0]["production_report_answer_verbatim"] == report["answer"]
+    assert fake_judge.calls[0]["reference_answer"] == "Example City"
     assert result["predicted_answer"] == "Example City"
     assert result["judgment"]["answer_verdict"] == "correct"
     assert result["judgment"]["factual_correctness_score"] == 4
@@ -88,8 +81,6 @@ def test_independent_frames_judge_downgrades_unsupported_exact_quote() -> None:
         def complete(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
             payload = json.loads(user_prompt)
             self.calls.append(payload)
-            if len(self.calls) == 1:
-                return json.dumps({"predicted_answer": "Example City", "reason": "Present in report."})
             return json.dumps({
                 "answer_verdict": "correct",
                 "answer_reason": "Matches.",
@@ -151,8 +142,6 @@ def test_invalid_claim_verdict_is_conservatively_downgraded_without_failing_ques
         def complete(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
             payload = json.loads(user_prompt)
             self.calls.append(payload)
-            if len(self.calls) == 1:
-                return json.dumps({"predicted_answer": "Example City", "reason": "Found in report."})
             return json.dumps({
                 "answer_verdict": "correct",
                 "answer_reason": "The extracted answer matches.",
