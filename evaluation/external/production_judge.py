@@ -44,21 +44,44 @@ def _parse_json(raw: str) -> dict[str, Any]:
     return parsed
 
 
-def _fallback_final_answer_span(raw_answer: str) -> str | None:
-    """Extract a visibly labelled final answer when the model extractor emits unusable output.
+def _fallback_report_answer_span(raw_answer: str, question: str) -> tuple[str, str] | None:
+    """Extract only explicit answer/conclusion text already present in the production report.
 
-    This fallback never sees benchmark labels. It only accepts a short bold span that
-    appears after an explicit 'Final Answer' heading/marker in the production report.
+    The fallback never sees benchmark labels or external knowledge. It first accepts a
+    short bold span after an explicit Final Answer marker. When the report itself says
+    the requested value cannot be determined, it preserves that question-relevant
+    limitation sentence as the answer instead of treating it as an empty output.
     """
     markers = list(re.finditer(r"(?i)final\s+answer(?:\s+formulation)?", raw_answer))
-    if not markers:
-        return None
-    tail = raw_answer[markers[-1].end():markers[-1].end() + 1600]
-    match = re.search(r"\*\*([^*\n]{1,160})\*\*", tail)
-    if not match:
-        return None
-    candidate = match.group(1).strip()
-    return candidate if candidate and candidate in raw_answer else None
+    if markers:
+        tail = raw_answer[markers[-1].end():markers[-1].end() + 1600]
+        match = re.search(r"\*\*([^*\n]{1,160})\*\*", tail)
+        if match:
+            candidate = match.group(1).strip()
+            if candidate and candidate in raw_answer:
+                return candidate, "deterministic_explicit_final_answer_fallback"
+
+    question_lower = question.casefold()
+    if re.search(r"\brank(?:ing)?\b", question_lower):
+        anchors = ("rank", "ranking")
+    elif re.search(r"\byears?\b|\bearlier\b|\blater\b|\bhow many\b|\bdifference\b", question_lower):
+        anchors = ("year", "years", "difference", "calculation")
+    else:
+        anchors = ()
+
+    unavailable = re.compile(
+        r"(?i)(?:cannot be determined|cannot be calculated|cannot be performed|"
+        r"could not be determined|is not provided|are not provided|remains unknown|"
+        r"insufficient evidence)"
+    )
+    candidates = list(re.finditer(r"[^.!?\n]*" + unavailable.pattern[4:-1] + r"[^.!?\n]*[.!?]?", raw_answer))
+    for match in reversed(candidates):
+        sentence = match.group(0).strip()
+        if not sentence or not any(anchor in sentence.casefold() for anchor in anchors):
+            continue
+        if sentence in raw_answer:
+            return sentence, "deterministic_question_relevant_unanswerable_conclusion_fallback"
+    return None
 
 
 def judge_frames_report(
@@ -122,8 +145,12 @@ def judge_frames_report(
         "complete answer-only span that directly answers the question, preserving names, numbers, "
         "dates, units and material qualifiers. The predicted_answer MUST be copied character-for-character "
         "as one contiguous substring of production_report_answer_verbatim. Do not add explanations, "
-        "Markdown, labels, citations or surrounding prose. If the report does not state a usable answer, "
-        "return an empty predicted_answer. Return JSON only with predicted_answer and extraction_reason."
+        "Markdown, labels, citations or surrounding prose. If the report explicitly concludes that the "
+        "requested value cannot be determined, calculated or verified from its evidence, extract the shortest "
+        "question-relevant sentence that states this limitation; do not return an empty answer for that case. "
+        "Use an empty predicted_answer only when the report contains no answer or relevant conclusion at all. "
+        "predicted_answer must always be a string, never null. Return one JSON object only with predicted_answer "
+        "and extraction_reason."
     )
     extractor_type = "independent_model_answer_extraction"
     extraction_error = None
@@ -147,17 +174,17 @@ def judge_frames_report(
             )
     except Exception as exc:  # Use only a visibly labelled report answer as a deterministic fallback.
         extraction_error = f"{type(exc).__name__}: {exc}"
-        predicted_answer = _fallback_final_answer_span(raw_report_answer)
-        if not predicted_answer:
+        fallback = _fallback_report_answer_span(raw_report_answer, item.question)
+        if not fallback:
             raise
+        predicted_answer, extractor_type = fallback
         extraction_result = {
             "predicted_answer": predicted_answer,
             "extraction_reason": (
-                "The evaluator extraction response was unusable. A short bold span was copied from "
-                "the production report after its explicit Final Answer marker."
+                "The evaluator extraction response was unusable. The answer span was copied verbatim "
+                "from an explicit final answer or a question-relevant conclusion in the production report."
             ),
         }
-        extractor_type = "deterministic_explicit_final_answer_fallback"
 
     # Stage 2: only after the answer span has been frozen do we reveal the
     # reference answer and ask the evaluator to score the answer and citations.
