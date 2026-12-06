@@ -158,6 +158,41 @@ vllm_evaluator_image = (
 
 app = modal.App(APP_NAME)
 
+_evaluator_vllm_server: Qwen35VllmJudge | None = None
+
+
+def _get_qwen35_evaluator(
+    *,
+    model_id: str,
+    expected_revision: str,
+    hf_token: str | None,
+) -> Qwen35VllmJudge:
+    """Reuse a healthy evaluator server inside a warm Modal container."""
+    global _evaluator_vllm_server
+    current = _evaluator_vllm_server
+    if (
+        current is not None
+        and current.model_id == model_id
+        and current.resolved_revision == expected_revision
+        and current.is_healthy()
+    ):
+        return current
+    if current is not None:
+        current.close()
+    _evaluator_vllm_server = Qwen35VllmJudge(
+        model_id=model_id,
+        requested_revision=expected_revision,
+        expected_revision=expected_revision,
+        hf_token=hf_token,
+        max_model_len=32768,
+        max_num_seqs=1,
+        speculative_tokens=1,
+        gpu_memory_utilization=0.88,
+        startup_timeout_seconds=900,
+        request_timeout_seconds=300.0,
+    )
+    return _evaluator_vllm_server
+
 
 def validate_hf_model_id(model_id: str) -> str:
     value = model_id.strip()
@@ -751,47 +786,39 @@ def execute_production_frames_batch(
         )
 
     from research_agent.dependencies import ResearchSettings
-    from research_core.llm import (
-        ModelUsageAccumulator,
-        TransformersQwen35ChatModel,
-        bind_model_usage_recorder,
-    )
 
-    # This is a second, separately loaded inference instance for automated judging.
-    # It uses the same Qwen3.5-4B AWQ checkpoint as the agent but does not receive
-    # the reference answer during the initial report-answer extraction stage.
-    evaluator_model = TransformersQwen35ChatModel(
-        DEFAULT_EVALUATOR_MODEL_ID,
-        revision=agent_revision_at_evaluation,
+    # This is a separately served vLLM process on the evaluation GPU. It loads
+    # the same AWQ checkpoint and immutable revision as production, without
+    # sharing the production worker process, GPU memory or request state.
+    evaluator_cache_volume.reload()
+    evaluator_model = _get_qwen35_evaluator(
+        model_id=DEFAULT_EVALUATOR_MODEL_ID,
+        expected_revision=agent_revision_at_evaluation,
         hf_token=os.getenv("HF_TOKEN"),
-        max_new_tokens=4096,
-        max_input_tokens=20000,
-        enable_thinking=False,
     )
     if (
         evaluator_model.model_id != agent_model_id
         or evaluator_model.resolved_revision != agent_revision_at_evaluation
+        or not evaluator_model.is_healthy()
     ):
         raise RuntimeError(
-            "The automated evaluator did not load the same Qwen3.5-4B checkpoint revision as production."
+            "The independent vLLM evaluator does not match the production Qwen3.5-4B checkpoint revision."
         )
 
     evaluator_warmup_usage = ModelUsageAccumulator()
     with bind_model_usage_recorder(evaluator_warmup_usage.add):
-        evaluator_warmup_output = evaluator_model.complete(
-            "Return JSON only with exactly one key, status, whose value is ok. Do not add explanation.",
-            "Run the evaluator readiness check.",
-            temperature=0.0,
-        )
+        evaluator_warmup_output = evaluator_model.warmup()
     evaluator_warmup_result = _parse_json(evaluator_warmup_output)
     if evaluator_warmup_result.get("status") != "ok":
         raise RuntimeError(
-            "The independent Qwen3.5-4B evaluator loaded but failed its structured-output smoke test."
+            "The independent Qwen3.5-4B vLLM evaluator failed its structured-output smoke test."
         )
     evaluator_warmup = {
         "status": "ok",
-        "model_id": DEFAULT_EVALUATOR_MODEL_ID,
+        "model_id": evaluator_model.model_id,
         "model_revision": evaluator_model.resolved_revision,
+        "serving_engine": "vLLM 0.32.0",
+        "quantization": "AWQ INT4",
         "usage": evaluator_warmup_usage.snapshot(),
     }
     evaluator_cache_volume.commit()
