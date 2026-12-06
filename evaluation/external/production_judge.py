@@ -243,9 +243,10 @@ def judge_frames_report(
             "judge_model": judge_model_id,
             "judge_revision": judge_revision,
             "judge_type": "independent_model_llm_judge",
+            "judge_status": "completed",
             "judge_limitations": (
-                "Automated assessment by a separate Qwen3-1.7B checkpoint. It is not human-adjudicated "
-                "ground truth and may make evaluator errors."
+                f"Automated assessment by {judge_model_id} at immutable revision {judge_revision}. "
+                "It is not human-adjudicated ground truth and may make evaluator errors."
             ),
         },
         "extractor_model": None,
