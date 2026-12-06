@@ -387,6 +387,35 @@ def aggregate_frames_run(
     dataset_manifest_path = final_root / "dataset_manifest.json"
     dataset_manifest_path.write_text(json.dumps(source_manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
+    repeat_manifest = None
+    if repeat_run_tag:
+        repeat_manifest_path = dataset_root / repeat_run_tag / "run_manifest.json"
+        if repeat_manifest_path.is_file():
+            repeat_manifest = json.loads(repeat_manifest_path.read_text(encoding="utf-8"))
+    combined_run_manifest = {
+        "dataset_id": "frames",
+        "dataset_split": "test",
+        "dataset_record_count": expected_count,
+        "source_dataset_sha256": source_hash,
+        "evaluation_harness_commits": sorted({
+            str(manifest.get("source_commit") or "unknown")
+            for manifest, _ in manifests
+        }),
+        "primary_batch_manifests": [manifest for manifest, _ in manifests],
+        "repeat_run_manifest": repeat_manifest,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "note": (
+            "Per-batch manifests preserve the actual selected IDs, model metadata and production-worker "
+            "warm-up identity. The exact production-loaded model SHA and deployment code SHA are unavailable "
+            "because the deployed worker warm-up does not expose them."
+        ),
+    }
+    combined_manifest_path = final_root / "run_manifest.json"
+    combined_manifest_path.write_text(
+        json.dumps(combined_run_manifest, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
     answer = summary.get("end_to_end_answer_metrics", {})
     retrieval = summary.get("retrieval_metrics_at_k", {})
     report_lines = [
@@ -456,7 +485,10 @@ def aggregate_frames_run(
         "- The Qwen3-1.7B independent evaluator is an automated judge, not human ground truth; a stratified manual review is exported separately and remains pending.",
         "- Retrieval matching uses URL matching against FRAMES supporting article URLs; it does not establish passage-level semantic sufficiency.",
         "- This benchmark invokes the deployed Modal production worker directly. It bypasses the GCP Cloud Run OAuth/Firestore API wrapper, so API authentication and persistence are not benchmarked here.",
-        "- Token usage, per-tool timing and cost are marked unavailable where the deployed worker does not expose actual task-level telemetry.",
+        "- The worker warm-up exposes the production model ID, GPU and snapshot identity, but not the exact Hugging Face revision loaded by vLLM or the deployment source commit. The recorded Hub main SHA is a reference only.",
+        "- Phase timings are derived from progress-event timestamps. They are wall-time windows, not Prometheus per-node histograms; parallel search activity can overlap.",
+        "- Worker graph-node, Tavily and LLM observations are emitted by production telemetry, but the remote Modal worker and evaluation controller do not share one correlated Langfuse trace context.",
+        "- Token usage, per-tool exact timings and cost are marked unavailable where the deployed worker does not expose actual task-level telemetry.",
         "",
         "## Outputs",
         "",
@@ -464,6 +496,7 @@ def aggregate_frames_run(
         "results.csv: flattened per-question metrics",
         "summary.json: aggregate metrics, denominators, failures and reasoning categories",
         "dataset_manifest.json: exact test-record manifest and source checksum",
+        "run_manifest.json: combined batch manifests, selected IDs, revisions and worker warm-up identity",
         "manual_review_sample.jsonl: stratified sample awaiting human inspection",
         "",
     ])
