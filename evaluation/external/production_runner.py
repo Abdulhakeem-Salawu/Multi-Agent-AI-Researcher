@@ -66,8 +66,7 @@ def _canonical_article_url(value: str) -> str:
     """Canonicalize exact Wikipedia article URLs without fuzzy title matching."""
     parsed = urlsplit(value.strip())
     host = (parsed.hostname or "").lower()
-    if host.startswith("www."):
-        host = host[4:]
+    host = host.removeprefix("www.")
     if host.startswith("m.") and host.endswith(".wikipedia.org"):
         host = host[2:]
     path = unquote(parsed.path or "")
