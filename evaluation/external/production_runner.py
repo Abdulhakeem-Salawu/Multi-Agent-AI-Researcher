@@ -15,7 +15,7 @@ from typing import Any, Callable
 from .models import ExternalBenchmarkItem
 from .scoring import score_frames_answer, score_frames_retrieval
 
-_CITATION_RE = re.compile(r"\\[(S\\d+)\\]")
+_CITATION_RE = re.compile(r"\[(S\d+)\]")
 
 
 def select_frames_sample(
