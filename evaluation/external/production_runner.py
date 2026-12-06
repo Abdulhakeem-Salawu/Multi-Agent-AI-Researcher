@@ -422,7 +422,7 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
         return _average_metric(completed, section)
 
     def average_nested(section: str, name: str) -> dict[str, float | None]:
-        return _average_metric(completed, (section, name))
+        return _average_metric(completed, section, name)
 
     status_counts: Counter[str] = Counter()
     reasoning_counts: Counter[str] = Counter()
