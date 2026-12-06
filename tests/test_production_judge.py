@@ -14,7 +14,14 @@ class FakeJudge:
         payload = json.loads(user_prompt)
         self.calls.append(payload)
         assert "Example City" not in payload["question"]
+        if payload.get("task") == "extract_answer_span":
+            assert "reference_answer" not in payload
+            return json.dumps({
+                "predicted_answer": "Example City",
+                "extraction_reason": "Copied from the final answer statement.",
+            })
         assert payload["reference_answer"] == "Example City"
+        assert payload["predicted_answer_extracted_verbatim"] == "Example City"
         assert payload["production_report_answer_verbatim"] == "The capital is Example City [S1]."
         return json.dumps({
             "answer_verdict": "correct",
@@ -65,10 +72,15 @@ def test_independent_frames_judge_freezes_report_answer_before_gold_scoring() ->
         judge_model_id="Qwen/Qwen3-1.7B",
         judge_revision="test-revision",
     )
-    assert len(fake_judge.calls) == 1
+    assert len(fake_judge.calls) == 2
+    assert fake_judge.calls[0]["task"] == "extract_answer_span"
+    assert "reference_answer" not in fake_judge.calls[0]
     assert fake_judge.calls[0]["production_report_answer_verbatim"] == report["answer"]
-    assert fake_judge.calls[0]["reference_answer"] == "Example City"
-    assert result["predicted_answer"] == report["answer"]
+    assert fake_judge.calls[1]["predicted_answer_extracted_verbatim"] == "Example City"
+    assert fake_judge.calls[1]["reference_answer"] == "Example City"
+    assert result["predicted_answer"] == "Example City"
+    assert result["extractor_type"] == "independent_model_answer_extraction"
+    assert result["extractor_model"] == "Qwen/Qwen3-1.7B"
     assert result["judgment"]["answer_verdict"] == "correct"
     assert result["judgment"]["factual_correctness_score"] == 4
     assert result["judgment"]["citation_claim_reviews"][0]["verdict"] == "supported"
@@ -81,6 +93,8 @@ def test_independent_frames_judge_downgrades_unsupported_exact_quote() -> None:
         def complete(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
             payload = json.loads(user_prompt)
             self.calls.append(payload)
+            if payload.get("task") == "extract_answer_span":
+                return json.dumps({"predicted_answer": "Example City", "extraction_reason": "Extracted."})
             return json.dumps({
                 "answer_verdict": "correct",
                 "answer_reason": "Matches.",
@@ -142,6 +156,8 @@ def test_invalid_claim_verdict_is_conservatively_downgraded_without_failing_ques
         def complete(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
             payload = json.loads(user_prompt)
             self.calls.append(payload)
+            if payload.get("task") == "extract_answer_span":
+                return json.dumps({"predicted_answer": "Example City", "extraction_reason": "Extracted."})
             return json.dumps({
                 "answer_verdict": "correct",
                 "answer_reason": "The extracted answer matches.",
@@ -191,3 +207,38 @@ def test_invalid_claim_verdict_is_conservatively_downgraded_without_failing_ques
     assert result["judgment"]["answer_verdict"] == "correct"
     assert result["judgment"]["citation_claim_reviews"][0]["verdict"] == "insufficient_evidence"
     assert result["judgment"]["citation_support_rate"] == 0.0
+
+
+def test_answer_extractor_rejects_non_verbatim_span() -> None:
+    class RewritingExtractor(FakeJudge):
+        def complete(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+            payload = json.loads(user_prompt)
+            self.calls.append(payload)
+            return json.dumps({
+                "predicted_answer": "A city called Example City",
+                "extraction_reason": "Rephrased answer.",
+            })
+
+    item = ExternalBenchmarkItem(
+        dataset_id="frames",
+        track="multi-hop QA",
+        task_id="14",
+        question="Which city is the capital of Exampleland?",
+        reference_answer="Example City",
+        annotation_type="dataset-provided labels",
+        annotations={},
+    )
+    report = {"answer": "The capital is Example City."}
+    try:
+        judge_frames_report(
+            item,
+            report,
+            RewritingExtractor(),
+            judge_model_id="Qwen/Qwen3-1.7B",
+            judge_revision="test-revision",
+        )
+    except ValueError as exc:
+        assert "verbatim contiguous substring" in str(exc)
+    else:
+        raise AssertionError("Non-verbatim extracted answer should be rejected.")
+
