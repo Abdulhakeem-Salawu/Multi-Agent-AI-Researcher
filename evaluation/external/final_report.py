@@ -165,6 +165,8 @@ def _csv_row(row: dict[str, Any]) -> dict[str, Any]:
     production_model = metrics.get("production_model") or {}
     production_usage = metrics.get("production_model_usage") or {}
     production_cost = metrics.get("production_model_cost") or {}
+    answer_extraction = row.get("answer_extraction") or {}
+    evaluator_usage = answer_extraction.get("judge_usage") or {}
     return {
         "task_id": row.get("task_id"),
         "status": row.get("status"),
@@ -199,6 +201,12 @@ def _csv_row(row: dict[str, Any]) -> dict[str, Any]:
         "agent_token_usage_status": production_usage.get("usage_status"),
         "estimated_compute_cost_usd": production_cost.get("estimated_total_compute_cost_usd"),
         "cost_status": production_cost.get("estimate_status"),
+        "evaluator_model_id": evaluator_usage.get("model_id"),
+        "evaluator_model_revision": evaluator_usage.get("model_revision"),
+        "evaluator_input_tokens": evaluator_usage.get("prompt_tokens"),
+        "evaluator_output_tokens": evaluator_usage.get("completion_tokens"),
+        "evaluator_total_tokens": evaluator_usage.get("total_tokens"),
+        "evaluator_usage_status": evaluator_usage.get("usage_status"),
         "retrieved_source_urls": json.dumps(row.get("retrieved_source_urls", []), ensure_ascii=False),
         "error": row.get("error"),
     }
@@ -388,6 +396,40 @@ def aggregate_frames_run(
         "status": "complete" if all_usage_complete else "partial" if reported_usage_rows else "unavailable",
         "source": "vLLM chat-completion usage returned by the deployed production worker",
     }
+    evaluator_usage_rows = [
+        row.get("metrics", {}).get("independent_evaluator_usage")
+        for row in ordered_rows
+        if isinstance(row.get("metrics", {}).get("independent_evaluator_usage"), dict)
+    ]
+    evaluator_reported_usage = [
+        row for row in evaluator_usage_rows if row.get("usage_status") in {"complete", "partial"}
+    ]
+    summary["evaluator_token_usage"] = {
+        "model_id": "axteam/Qwen3.5-4B-AWQ-4bit",
+        "prompt_tokens_total": (
+            sum(int(row.get("prompt_tokens") or 0) for row in evaluator_reported_usage)
+            if evaluator_reported_usage else None
+        ),
+        "completion_tokens_total": (
+            sum(int(row.get("completion_tokens") or 0) for row in evaluator_reported_usage)
+            if evaluator_reported_usage else None
+        ),
+        "total_tokens": (
+            sum(int(row.get("total_tokens") or 0) for row in evaluator_reported_usage)
+            if evaluator_reported_usage else None
+        ),
+        "reported_request_count": sum(
+            int(row.get("reported_usage_request_count") or 0) for row in evaluator_usage_rows
+        ),
+        "missing_usage_request_count": sum(
+            int(row.get("missing_usage_request_count") or 0) for row in evaluator_usage_rows
+        ),
+        "usage_status": (
+            "complete"
+            if evaluator_usage_rows and all(row.get("usage_status") == "complete" for row in evaluator_usage_rows)
+            else "partial" if evaluator_reported_usage else "unavailable"
+        ),
+    }
     cost_rows = [
         row.get("production_model_cost")
         for row in ordered_rows
@@ -470,6 +512,21 @@ def aggregate_frames_run(
 
     answer = summary.get("end_to_end_answer_metrics", {})
     retrieval = summary.get("retrieval_metrics_at_k", {})
+    production_identity = combined_run_manifest.get("production_agent_identity") or {}
+    evaluator_identity = combined_run_manifest.get("automated_evaluator_identity") or {}
+    production_warmup = production_identity.get("production_worker_warmup") or {}
+    production_model_id = production_identity.get("model_id") or production_warmup.get("model")
+    production_model_revision = (
+        production_identity.get("model_revision") or production_warmup.get("model_revision")
+    )
+    production_deployment_commit = (
+        production_identity.get("production_deployment_commit") or production_warmup.get("deployment_commit")
+    )
+    production_deployment_branch = (
+        production_identity.get("production_deployment_source_branch") or production_warmup.get("deployment_branch")
+    )
+    evaluator_model_id = evaluator_identity.get("model_id")
+    evaluator_model_revision = evaluator_identity.get("resolved_revision")
     report_lines = [
         "# FRAMES production research-agent evaluation",
         "",
@@ -480,6 +537,16 @@ def aggregate_frames_run(
         f"- Failed: {summary['complete_824_id_accounting']['failed_count']}",
         f"- Unevaluated: {summary['complete_824_id_accounting']['unevaluated_count']}",
         f"- Full ID accounting: {'complete' if summary['complete_824_id_accounting']['complete'] else 'incomplete'}",
+        "",
+        "## Model and deployment identity",
+        "",
+        f"- Production model: {production_model_id}",
+        f"- Production Hugging Face revision: {production_model_revision}",
+        f"- Production deployment commit: {production_deployment_commit}",
+        f"- Production deployment branch: {production_deployment_branch}",
+        f"- Automated evaluator: {evaluator_model_id}",
+        f"- Evaluator Hugging Face revision: {evaluator_model_revision}",
+        f"- Same checkpoint and revision as production: {evaluator_identity.get('same_checkpoint_as_agent') and evaluator_identity.get('same_resolved_revision_as_agent')}",
         "",
         "## End-to-end answer performance",
         "",
@@ -531,6 +598,10 @@ def aggregate_frames_run(
         f"- Production-model output tokens: {summary['token_usage']['output_tokens']}",
         f"- Production-model total tokens: {summary['token_usage']['total_tokens']}",
         f"- Token usage status: {summary['token_usage']['status']}",
+        f"- Evaluator input tokens: {summary['evaluator_token_usage']['prompt_tokens_total']}",
+        f"- Evaluator output tokens: {summary['evaluator_token_usage']['completion_tokens_total']}",
+        f"- Evaluator total tokens: {summary['evaluator_token_usage']['total_tokens']}",
+        f"- Evaluator usage status: {summary['evaluator_token_usage']['usage_status']}",
         f"- Estimated Modal compute cost per question: {summary['cost']['per_question']} USD",
         f"- Estimated Modal compute cost total: {summary['cost']['total']} USD",
         f"- Cost estimate status: {summary['cost']['status']}",
