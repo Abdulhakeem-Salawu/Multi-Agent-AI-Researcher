@@ -27,7 +27,7 @@ def select_frames_sample(
     # Keep output ordering stable and easy to compare with upstream row IDs.
     return sorted(
         selected,
-        key=lambda item: (int(item.task_id) if item.task_id.isdigit() else item.task_id),
+        key=lambda item: (0, int(item.task_id)) if item.task_id.isdigit() else (1, item.task_id),
     )
 
 
@@ -58,6 +58,7 @@ def score_frames_production_report(
     execution: dict[str, Any],
     *,
     k: int = 10,
+    progress_events: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Score a production report and expose component diagnostics without inventing gold labels."""
     if item.dataset_id != "frames":
@@ -81,6 +82,69 @@ def score_frames_production_report(
         str(item.reference_answer or ""),
     )
     retrieval_metrics = score_frames_retrieval(item, source_urls, k=k)
+    from evaluation.metrics import retrieval_metrics as _retrieval_metrics
+
+    relevant_urls = (item.annotations or {}).get("relevant_article_urls", [])
+    raw_search_urls: list[str] = []
+    search_started = 0
+    search_warnings = 0
+    search_queries: list[str] = []
+    evidence_ranked_urls: list[str] = []
+    for event in progress_events or []:
+        if not isinstance(event, dict):
+            continue
+        event_type = str(event.get("type") or "")
+        if event_type == "search_started":
+            search_started += 1
+            query = str(event.get("query") or "").strip()
+            if query:
+                search_queries.append(query)
+        elif event_type == "sources_found":
+            for source in event.get("sources") or []:
+                if isinstance(source, dict) and source.get("url"):
+                    raw_search_urls.append(str(source["url"]))
+        elif event_type == "search_warning":
+            search_warnings += int(event.get("count") or 1)
+        elif event_type == "evidence_ranked":
+            for source in event.get("sources") or []:
+                if isinstance(source, dict) and source.get("url"):
+                    evidence_ranked_urls.append(str(source["url"]))
+
+    def unique_urls(values: list[str]) -> list[str]:
+        return list(dict.fromkeys(value for value in values if value))
+
+    raw_search_urls = unique_urls(raw_search_urls)
+    evidence_ranked_urls = unique_urls(evidence_ranked_urls)
+    retrieval_by_k = {
+        f"final_selected_at_{cutoff}": _retrieval_metrics(source_urls, relevant_urls, k=cutoff)
+        for cutoff in (5, 10)
+    }
+    retrieval_by_k.update({
+        f"all_search_results_at_{cutoff}": _retrieval_metrics(raw_search_urls, relevant_urls, k=cutoff)
+        for cutoff in (5, 10)
+    })
+    retrieval_by_k.update({
+        f"ranked_evidence_at_{cutoff}": _retrieval_metrics(evidence_ranked_urls, relevant_urls, k=cutoff)
+        for cutoff in (5, 10)
+    })
+    for key, metric_row in retrieval_by_k.items():
+        metric_row["hit_rate_at_k"] = float(metric_row.get("recall_at_k", 0.0) > 0.0)
+    search_diagnostics = {
+        "search_started_count": search_started,
+        "sources_found_event_count": sum(
+            1 for event in (progress_events or [])
+            if isinstance(event, dict) and event.get("type") == "sources_found"
+        ),
+        "search_warning_count": search_warnings,
+        "unique_search_query_count": len(set(query.casefold() for query in search_queries)),
+        "repeated_search_query_count": len(search_queries) - len(set(query.casefold() for query in search_queries)),
+        "retrieved_unique_url_count": len(raw_search_urls),
+        "final_ranked_evidence_count": len(evidence_ranked_urls),
+        "interpretation": (
+            "Search success is represented by progress events. Exact per-tool timings and provider "
+            "HTTP statuses require trace-level records; these event counts are not a full tool success rate."
+        ),
+    }
 
     brief = report.get("research_brief") or {}
     facets = brief.get("facets") if isinstance(brief, dict) else []
@@ -106,6 +170,17 @@ def score_frames_production_report(
 
     citations = _CITATION_RE.findall(str(report.get("answer") or ""))
     valid_citations = sum(1 for citation in citations if citation in source_ids)
+    claim_citation_rows = []
+    for claim in candidate_claims if "candidate_claims" in locals() else (report.get("claims") or []):
+        if not isinstance(claim, dict):
+            continue
+        claim_source_ids = [str(value) for value in (claim.get("cited_sources") or [])]
+        claim_citation_rows.append({
+            "claim": str(claim.get("claim") or ""),
+            "has_citation": bool(claim_source_ids),
+            "all_citations_valid": bool(claim_source_ids) and all(value in source_ids for value in claim_source_ids),
+        })
+    claim_citation_count = len(claim_citation_rows)
     citation_integrity = {
         "citation_reference_count": len(citations),
         "valid_citation_reference_count": valid_citations,
@@ -113,7 +188,22 @@ def score_frames_production_report(
         "citation_id_precision": (
             round(valid_citations / len(citations), 6) if citations else None
         ),
+        "claim_count": claim_citation_count,
+        "claims_with_at_least_one_citation": sum(1 for row in claim_citation_rows if row["has_citation"]),
+        "claim_citation_completeness": (
+            round(sum(1 for row in claim_citation_rows if row["has_citation"]) / claim_citation_count, 6)
+            if claim_citation_count else None
+        ),
+        "claim_citations_all_valid_rate": (
+            round(sum(1 for row in claim_citation_rows if row["all_citations_valid"]) / claim_citation_count, 6)
+            if claim_citation_count else None
+        ),
         "source_count": len(sources),
+        "reference_article_source_count": sum(1 for url in source_urls if url in relevant_urls),
+        "interpretation": (
+            "Citation-ID integrity and claim citation coverage are structural checks. They do not establish "
+            "that the cited source semantically supports the claim."
+        ),
     }
 
     verifications = report.get("claim_verifications") or []
@@ -209,9 +299,39 @@ def score_frames_production_report(
         "Self-review by the production research graph, not an independent gold evaluation."
     )
 
+    judge_metrics = extraction.get("judgment") if isinstance(extraction.get("judgment"), dict) else {}
+    citation_judgments = judge_metrics.get("citation_claim_reviews") or []
+    judge_claims = [row for row in citation_judgments if isinstance(row, dict)]
+    judged_supported = sum(1 for row in judge_claims if row.get("verdict") == "supported")
+    judged_unsupported = sum(
+        1 for row in judge_claims if row.get("verdict") in {"contradicted", "insufficient_evidence"}
+    )
+    judge_faithfulness = {
+        "claim_count_judged": len(judge_claims),
+        "supported_claim_count": judged_supported,
+        "unsupported_or_unverified_claim_count": judged_unsupported,
+        "claim_to_evidence_support_rate": (
+            round(judged_supported / len(judge_claims), 6) if judge_claims else None
+        ),
+        "unsupported_claim_rate": (
+            round(judged_unsupported / len(judge_claims), 6) if judge_claims else None
+        ),
+        "factual_correctness_score": judge_metrics.get("factual_correctness_score"),
+        "faithfulness_score": judge_metrics.get("faithfulness_score"),
+        "answer_verdict": judge_metrics.get("answer_verdict"),
+        "judge_model": extraction.get("extractor_model"),
+        "judge_type": extraction.get("judge_type"),
+        "interpretation": (
+            "Independent LLM-judge assessment, not human-adjudicated ground truth. "
+            "Review sampled judgments manually before treating as definitive."
+        ),
+    }
     metrics = {
         "end_to_end_answer": answer_metrics,
+        "independent_judge": judge_faithfulness,
         "retrieval": retrieval_metrics,
+        "retrieval_by_k": retrieval_by_k,
+        "search_diagnostics": search_diagnostics,
         "planning_diagnostics": planning,
         "citation_integrity": citation_integrity,
         "claim_verification_diagnostics": verification_diagnostics,
