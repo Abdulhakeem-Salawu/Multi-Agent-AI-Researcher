@@ -20,10 +20,25 @@ def _parse_json(raw: str) -> dict[str, Any]:
     if value.startswith("```"):
         value = re.sub(r"^```(?:json)?\s*", "", value, flags=re.IGNORECASE)
         value = re.sub(r"\s*```$", "", value)
-    start, end = value.find("{"), value.rfind("}")
-    if start < 0 or end <= start:
+    start = value.find("{")
+    if start < 0:
         raise ValueError("Independent evaluator returned no JSON object.")
-    parsed = json.loads(value[start:end + 1])
+    candidate = value[start:]
+    try:
+        parsed = json.loads(candidate)
+    except json.JSONDecodeError as original_error:
+        try:
+            from json_repair import repair_json
+
+            parsed = repair_json(candidate, return_objects=True)
+        except Exception as repair_error:
+            raise ValueError(
+                "Independent evaluator returned malformed JSON and automatic repair failed."
+            ) from repair_error
+        if not isinstance(parsed, dict):
+            raise ValueError(
+                "Independent evaluator JSON repair did not produce an object."
+            ) from original_error
     if not isinstance(parsed, dict):
         raise TypeError("Independent evaluator output must be a JSON object.")
     return parsed
