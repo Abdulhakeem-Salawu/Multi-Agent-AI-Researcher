@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: frames-production-pilot
+  group: frames-production-pilot-gpu-retry
   cancel-in-progress: true
 
 jobs:
