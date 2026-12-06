@@ -107,12 +107,13 @@ qwen_image = (
     base_image
     .pip_install(
         "torch>=2.6",
+        "torchvision==0.29.0",
+        "pillow>=10.0",
         "transformers>=5.2.0,<6.0",
         "compressed-tensors>=0.15.0,<1.0",
         "json-repair>=0.30",
         "accelerate>=1.0",
         "safetensors>=0.4",
-        "json-repair>=0.30",
     )
     .add_local_python_source(*LOCAL_PYTHON_PACKAGES)
 )
