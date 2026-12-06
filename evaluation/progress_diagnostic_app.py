@@ -107,6 +107,7 @@ def inspect_progress() -> dict[str, Any]:
                     "files": files,
                 })
     return {
+        "captured_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
         "matching_request_count": len(rows),
         "requests": sorted(rows, key=lambda row: row["updated_at"] or ""),
         "benchmark_run_directories": pilot_dirs,
