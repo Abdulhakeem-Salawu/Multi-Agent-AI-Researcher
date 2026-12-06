@@ -632,10 +632,11 @@ def main(
 
 @app.function(
     image=qwen_image,
+    gpu="L4",
     cpu=8,
     memory=32768,
     timeout=6 * 60 * 60,
-    max_containers=2,
+    max_containers=1,
     volumes={
         str(VOLUME_ROOT): benchmark_volume,
         "/root/.cache/huggingface": evaluator_cache_volume,
@@ -771,7 +772,7 @@ def execute_production_frames_batch(
         "record_count": len(records),
         "input_sha256": file_sha,
         "upstream_revision": sidecar.get("upstream_revision"),
-        "selected_task_ids": records[offset:offset + limit] and [x.task_id for x in records[offset:offset + limit]],
+        "selected_task_ids": result["summary"]["batch_question_ids"],
     }
     result["production_worker"] = production_warmup
     result["configuration"] = {
