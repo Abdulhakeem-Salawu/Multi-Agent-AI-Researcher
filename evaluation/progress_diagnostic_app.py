@@ -133,6 +133,17 @@ def inspect_progress() -> dict[str, Any]:
                                         "evaluator_completion_tokens": evaluator_usage.get("completion_tokens"),
                                         "evaluator_total_tokens": evaluator_usage.get("total_tokens"),
                                         "evaluator_usage_status": evaluator_usage.get("usage_status"),
+                                        "extractor_model": extraction.get("extractor_model"),
+                                        "extractor_revision": extraction.get("extractor_revision"),
+                                        "extractor_type": extraction.get("extractor_type"),
+                                        "judge_status": extraction.get("judge_status"),
+                                        "extracted_answer_preview": str(
+                                            extraction.get("predicted_answer") or ""
+                                        )[:240],
+                                        "extracted_answer_length": len(
+                                            str(extraction.get("predicted_answer") or "")
+                                        ),
+                                        "report_answer_present": bool((row.get("report") or {}).get("answer")),
                                         "predicted_answer_present": bool(row.get("predicted_answer")),
                                         "judge_error": extraction.get("judge_error"),
                                         "error": row.get("error"),
