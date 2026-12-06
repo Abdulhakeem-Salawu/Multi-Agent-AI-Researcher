@@ -18,7 +18,7 @@ class FakeJudge:
         assert payload["production_report_answer_verbatim"] == "The capital is Example City [S1]."
         return json.dumps({
             "answer_verdict": "correct",
-            "answer_reason": "The frozen extracted answer matches the reference.",
+            "answer_reason": "The verbatim production answer matches the reference.",
             "factual_correctness_score": 4,
             "faithfulness_score": 4,
             "faithfulness_reason": "The material claim is directly supported by the supplied excerpt.",
@@ -68,7 +68,7 @@ def test_independent_frames_judge_freezes_report_answer_before_gold_scoring() ->
     assert len(fake_judge.calls) == 1
     assert fake_judge.calls[0]["production_report_answer_verbatim"] == report["answer"]
     assert fake_judge.calls[0]["reference_answer"] == "Example City"
-    assert result["predicted_answer"] == "Example City"
+    assert result["predicted_answer"] == report["answer"]
     assert result["judgment"]["answer_verdict"] == "correct"
     assert result["judgment"]["factual_correctness_score"] == 4
     assert result["judgment"]["citation_claim_reviews"][0]["verdict"] == "supported"
