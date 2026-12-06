@@ -34,7 +34,7 @@ def make_execution() -> dict:
         "answer_extraction": {
             "predicted_answer": "Example City",
             "extractor_model": "independent-judge",
-            "extractor_type": "independent_model_answer_extraction",
+            "answer_extraction_reason": "Copied verbatim from the production report answer field.",
             "judge_type": "independent_model_llm_judge",
             "judgment": {
                 "answer_verdict": "correct",
