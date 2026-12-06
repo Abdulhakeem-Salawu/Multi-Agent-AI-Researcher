@@ -383,8 +383,8 @@ def execute_external_benchmark(
     """Download, index and/or evaluate an external benchmark entirely inside Modal."""
     if dataset_id not in {"frames", "deepresearch-bench-ii", "browsecomp-plus"}:
         raise ValueError("dataset_id must be frames, deepresearch-bench-ii or browsecomp-plus.")
-    if stage not in {"prepare", "build-corpus", "run", "all"}:
-        raise ValueError("stage must be prepare, build-corpus, run or all.")
+    if stage not in {"inspect-existing", "prepare", "build-corpus", "run", "all"}:
+        raise ValueError("stage must be inspect-existing, prepare, build-corpus, run or all.")
     if limit < 1 or offset < 0:
         raise ValueError("limit must be positive and offset must be non-negative.")
     model_id = validate_hf_model_id(model_id)
@@ -394,6 +394,8 @@ def execute_external_benchmark(
         raise ValueError("include_noncommercial is only supported for DRB II.")
     if stage == "build-corpus" and dataset_id != "browsecomp-plus":
         raise ValueError("build-corpus is only supported for BrowseComp-Plus.")
+    if stage == "inspect-existing" and dataset_id != "frames":
+        raise ValueError("inspect-existing currently supports only FRAMES.")
 
     benchmark_volume.reload()
     DATA_ROOT.mkdir(parents=True, exist_ok=True)
@@ -406,6 +408,94 @@ def execute_external_benchmark(
     input_path: Path | None = None
     corpus_index: Path | None = None
     preparation_details: dict[str, Any] = {}
+
+    if stage == "inspect-existing":
+        # Strictly read-only: never download, replace, repair or normalise the source file.
+        input_path = DATA_ROOT / "frames" / "test.tsv"
+        manifest_path = input_path.with_name(input_path.name + ".manifest.json")
+        if not input_path.is_file():
+            return {
+                "status": "not_found",
+                "dataset_id": "frames",
+                "expected_path": str(input_path),
+                "volume": VOLUME_NAME,
+                "message": "No existing FRAMES test.tsv was found at the registered volume path. No download was attempted.",
+            }
+
+        records = load_frames_tsv(input_path)
+        if len(records) != DOWNLOADS["frames"]["expected_records"]:
+            return {
+                "status": "dataset_discrepancy",
+                "dataset_id": "frames",
+                "path": str(input_path),
+                "record_count": len(records),
+                "expected_record_count": DOWNLOADS["frames"]["expected_records"],
+                "message": "Existing file was preserved. Full evaluation is blocked pending dataset identity/schema review.",
+            }
+
+        task_ids = [item.task_id for item in records]
+        if len(set(task_ids)) != len(task_ids):
+            return {
+                "status": "dataset_discrepancy",
+                "dataset_id": "frames",
+                "path": str(input_path),
+                "record_count": len(records),
+                "unique_id_count": len(set(task_ids)),
+                "message": "Existing file has duplicate task IDs. Full evaluation is blocked; source file was not modified.",
+            }
+
+        import hashlib
+        from collections import Counter
+
+        reasoning_counts: Counter[str] = Counter()
+        manifest_rows = []
+        for item in records:
+            labels = list((item.annotations or {}).get("reasoning_types", []))
+            reasoning_counts.update(labels)
+            manifest_rows.append({
+                "question_id": item.task_id,
+                "question": item.question,
+                "reference_answer": item.reference_answer,
+                "relevant_article_urls": (item.annotations or {}).get("relevant_article_urls", []),
+                "reasoning_types": labels,
+            })
+
+        digest = hashlib.sha256(input_path.read_bytes()).hexdigest()
+        manifest = {
+            "manifest_version": "1.0",
+            "dataset_id": "frames",
+            "dataset_name": "FRAMES: Factuality, Retrieval, And reasoning MEasurement Set",
+            "upstream_revision": DOWNLOADS["frames"]["revision"],
+            "source_path": str(input_path),
+            "source_sha256": digest,
+            "source_size_bytes": input_path.stat().st_size,
+            "source_file_modified": False,
+            "record_count": len(records),
+            "unique_question_id_count": len(set(task_ids)),
+            "question_ids": task_ids,
+            "reasoning_category_counts": dict(sorted(reasoning_counts.items())),
+            "records": manifest_rows,
+            "inspected_at": datetime.now(timezone.utc).isoformat(),
+        }
+        manifest_dir = RUNS_ROOT / "frames"
+        manifest_dir.mkdir(parents=True, exist_ok=True)
+        manifest_output = manifest_dir / "dataset_manifest.json"
+        manifest_output.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
+        benchmark_volume.commit()
+        return {
+            "status": "verified",
+            "dataset_id": "frames",
+            "path": str(input_path),
+            "manifest_path": str(manifest_output),
+            "sha256": digest,
+            "record_count": len(records),
+            "unique_question_id_count": len(set(task_ids)),
+            "reasoning_category_counts": dict(sorted(reasoning_counts.items())),
+            "sidecar_manifest_present": manifest_path.is_file(),
+            "source_file_modified": False,
+            "manifest_created": True,
+            "storage": "Modal Volume (persistent)",
+        }
 
     if dataset_id in {"frames", "deepresearch-bench-ii"}:
         if stage == "build-corpus":
