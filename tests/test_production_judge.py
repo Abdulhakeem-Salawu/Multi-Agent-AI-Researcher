@@ -386,7 +386,7 @@ def test_explicit_unanswerable_conclusions_are_extracted_as_verbatim_answers() -
             annotations={},
         )
         report = {
-            "answer": "### Conclusion\\n" + example["sentence"],
+            "answer": "### Conclusion\n" + example["sentence"],
             "claims": [],
             "sources": [],
             "claim_verifications": [],
