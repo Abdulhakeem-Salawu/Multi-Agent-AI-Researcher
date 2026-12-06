@@ -21,9 +21,9 @@ from .preparation import (
     BROWSECOMP_PLUS_QUERY_REVISION,
     prepare_browsecomp_plus_queries,
 )
-from .runner import run_experiment
 from .production_judge import judge_frames_report
 from .production_runner import run_production_frames_experiment
+from .runner import run_experiment
 
 load_dotenv()
 
@@ -696,8 +696,8 @@ def execute_production_frames_batch(
         )
 
     from huggingface_hub import HfApi
-    from research_core.llm import TransformersQwen3ChatModel
     from research_agent.dependencies import ResearchSettings
+    from research_core.llm import TransformersQwen3ChatModel
 
     agent_model_info = HfApi(token=os.getenv("HF_TOKEN")).model_info(
         repo_id=agent_model_id,
