@@ -1,0 +1,73 @@
+name: FRAMES 20-question random development evaluation
+
+# This evaluates a fixed-seed random subset; it is not a cherry-picked score demonstration.
+# Launch by adding .github/trigger-frames-20-dev after the three-question pilot is accepted.
+on:
+  push:
+    branches: ["evaluation/production-frames-baseline"]
+    paths:
+      - ".github/trigger-frames-20-dev"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frames-production-gpu-evaluations
+  cancel-in-progress: false
+
+jobs:
+  development:
+    name: Evaluate 20 seeded-random FRAMES questions
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      MODAL_ENVIRONMENT: ${{ vars.MODAL_ENVIRONMENT }}
+      TAVILY_KEY: ${{ secrets.TAVILY_KEY }}
+      TAVILY_API_KEY: ${{ secrets.TAVILY_KEY }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      LANGFUSE_BASE_URL: ${{ secrets.LANGFUSE_BASE_URL || vars.LANGFUSE_BASE_URL || 'https://cloud.langfuse.com' }}
+      LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+      LANGFUSE_TRACE_CONTENT: ${{ secrets.LANGFUSE_TRACE_CONTENT || vars.LANGFUSE_TRACE_CONTENT || 'true' }}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${{ vars.OTEL_EXPORTER_OTLP_ENDPOINT }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install benchmark runner and Modal client
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[benchmark,cloud]"
+      - name: Validate credentials
+        shell: bash
+        run: |
+          test -n "$MODAL_TOKEN_ID" || (echo "::error::MODAL_TOKEN_ID is missing." && exit 1)
+          test -n "$MODAL_TOKEN_SECRET" || (echo "::error::MODAL_TOKEN_SECRET is missing." && exit 1)
+          test -n "$TAVILY_KEY" || (echo "::error::TAVILY_KEY is missing." && exit 1)
+          echo "Required credentials are present; values are masked."
+      - name: Run fixed-seed random 20-question evaluation
+        shell: bash
+        run: |
+          export MODAL_TOKEN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | tr -d '\r\n')"
+          export MODAL_TOKEN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | tr -d '\r\n')"
+          args=(
+            --limit 20
+            --offset 0
+            --run-tag "frames-20-dev-qwen35-${GITHUB_RUN_ID}"
+            --source-commit "$GITHUB_SHA"
+            --seed 20261207
+            --sample-mode seeded_random
+            --retrieval-k 10
+          )
+          modal_env_args=()
+          if [[ -n "${MODAL_ENVIRONMENT:-}" ]]; then
+            modal_env_args+=(--env "$MODAL_ENVIRONMENT")
+          fi
+          modal run "${modal_env_args[@]}" -m evaluation.external.modal_app::run_production_frames_batch "${args[@]}"
