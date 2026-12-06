@@ -50,11 +50,11 @@ def _fallback_final_answer_span(raw_answer: str) -> str | None:
     This fallback never sees benchmark labels. It only accepts a short bold span that
     appears after an explicit 'Final Answer' heading/marker in the production report.
     """
-    markers = list(re.finditer(r"(?i)final\\s+answer(?:\\s+formulation)?", raw_answer))
+    markers = list(re.finditer(r"(?i)final\s+answer(?:\s+formulation)?", raw_answer))
     if not markers:
         return None
     tail = raw_answer[markers[-1].end():markers[-1].end() + 1600]
-    match = re.search(r"\\*\\*([^*\\n]{1,160})\\*\\*", tail)
+    match = re.search(r"\*\*([^*\n]{1,160})\*\*", tail)
     if not match:
         return None
     candidate = match.group(1).strip()
