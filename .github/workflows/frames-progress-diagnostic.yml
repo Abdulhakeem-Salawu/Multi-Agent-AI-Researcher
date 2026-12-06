@@ -1,4 +1,4 @@
-# Capture a second read of the Modal progress store during the bounded pilot.
+# Capture a third read of the Modal progress store during the bounded pilot.
 name: Inspect live Modal evaluation progress
 
 on:
