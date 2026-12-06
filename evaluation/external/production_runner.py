@@ -376,6 +376,10 @@ def score_frames_production_report(
     metrics = {
         "end_to_end_answer": answer_metrics,
         "independent_judge": judge_faithfulness,
+        "production_model": execution.get("production_model"),
+        "production_model_usage": execution.get("production_model_usage"),
+        "production_model_cost": execution.get("production_model_cost"),
+        "independent_evaluator_usage": extraction.get("judge_usage"),
         "retrieval": retrieval_metrics,
         "retrieval_by_k": retrieval_by_k,
         "search_diagnostics": search_diagnostics,
@@ -753,6 +757,8 @@ def run_production_frames_experiment(
     agent_model_id: str,
     agent_model_revision: str,
     agent_hub_main_sha_at_evaluation: str | None = None,
+    agent_deployment_commit: str | None = None,
+    agent_deployment_branch: str | None = None,
     evaluator_model_id: str,
     evaluator_model_revision: str,
     source_commit: str | None,
@@ -844,17 +850,18 @@ def run_production_frames_experiment(
             "model_id": agent_model_id,
             "resolved_revision": agent_model_revision,
             "production_resolved_revision_status": (
-                "not_exposed_by_deployed_worker_warmup"
-                if agent_model_revision == "not_exposed_by_production_worker"
-                else "caller_supplied"
+                "verified_from_deployed_worker_warmup"
+                if agent_model_revision and agent_model_revision != "not_exposed_by_production_worker"
+                else "not_exposed_by_deployed_worker_warmup"
             ),
             "hub_main_sha_at_evaluation": agent_hub_main_sha_at_evaluation,
-            "hub_sha_note": (
-                "Reference only; this is the current Hub main SHA at evaluation time and is not proof "
-                "that the deployed worker loaded that exact commit."
+            "hub_sha_note": "The loaded production revision is taken from the deployed worker warm-up response.",
+            "production_deployment_source_commit": agent_deployment_commit,
+            "production_deployment_source_branch": agent_deployment_branch,
+            "production_deployment_source_commit_status": (
+                "verified_from_deployed_worker_warmup"
+                if agent_deployment_commit else "not_exposed_by_deployed_worker"
             ),
-            "production_deployment_source_commit": None,
-            "production_deployment_source_commit_status": "not exposed by deployed worker",
             "serving_engine": "vLLM",
             "quantization": "AWQ INT4",
             "activation_dtype": "BF16",
@@ -917,6 +924,8 @@ def run_production_frames_experiment(
                 "agent_model_id": agent_model_id,
                 "agent_model_revision": agent_model_revision,
                 "agent_hub_main_sha_at_evaluation": agent_hub_main_sha_at_evaluation,
+                "agent_deployment_commit": agent_deployment_commit,
+                "agent_deployment_branch": agent_deployment_branch,
                 "evaluator_model_id": evaluator_model_id,
                 "evaluator_model_revision": evaluator_model_revision,
             }
@@ -942,7 +951,13 @@ def run_production_frames_experiment(
                 events = list(progress.get("events") or [])
                 scored = score_frames_production_report(
                     item,
-                    {"report": report, "answer_extraction": extraction},
+                    {
+                        "report": report,
+                        "answer_extraction": extraction,
+                        "production_model": progress.get("production_model"),
+                        "production_model_usage": progress.get("production_model_usage"),
+                        "production_model_cost": progress.get("production_model_cost"),
+                    },
                     k=k,
                     progress_events=events,
                 )
@@ -956,13 +971,30 @@ def run_production_frames_experiment(
                     "component_phase_timings_seconds": _component_phase_timings(events),
                     "component_execution_event_counts": _event_counts(progress),
                     "claim_verification_event_status_counts": _event_status_counts(events),
-                    "agent_token_usage": None,
-                    "agent_token_usage_status": (
-                        "unavailable: deployed adapter discards vLLM usage fields; the production worker "
-                        "API does not expose per-request prompt/completion token counts"
+                    "agent_prompt_tokens": (
+                        progress.get("production_model_usage", {}).get("prompt_tokens")
+                        if isinstance(progress.get("production_model_usage"), dict) else None
                     ),
-                    "cost": None,
-                    "cost_status": "unavailable: no request-level billing attribution",
+                    "agent_completion_tokens": (
+                        progress.get("production_model_usage", {}).get("completion_tokens")
+                        if isinstance(progress.get("production_model_usage"), dict) else None
+                    ),
+                    "agent_token_usage": (
+                        progress.get("production_model_usage", {}).get("total_tokens")
+                        if isinstance(progress.get("production_model_usage"), dict) else None
+                    ),
+                    "agent_token_usage_status": (
+                        progress.get("production_model_usage", {}).get("usage_status", "unavailable")
+                        if isinstance(progress.get("production_model_usage"), dict) else "unavailable"
+                    ),
+                    "estimated_production_compute_cost_usd": (
+                        progress.get("production_model_cost", {}).get("estimated_total_compute_cost_usd")
+                        if isinstance(progress.get("production_model_cost"), dict) else None
+                    ),
+                    "cost_status": (
+                        progress.get("production_model_cost", {}).get("estimate_status", "unavailable")
+                        if isinstance(progress.get("production_model_cost"), dict) else "unavailable"
+                    ),
                 }
                 row.update({
                     "status": "completed",
@@ -976,6 +1008,9 @@ def run_production_frames_experiment(
                     "progress_stage": progress.get("stage"),
                     "progress_events": events,
                     "worker_timings": timings,
+                    "production_model": progress.get("production_model"),
+                    "production_model_usage": progress.get("production_model_usage"),
+                    "production_model_cost": progress.get("production_model_cost"),
                 })
             except Exception as exc:  # noqa: BLE001 - record the failed case and continue the batch.
                 error_type = type(exc).__name__
@@ -1017,6 +1052,64 @@ def run_production_frames_experiment(
         upper = min(lower + 1, len(values) - 1)
         fraction = position - lower
         return round(values[lower] * (1 - fraction) + values[upper] * fraction, 3)
+
+    production_usage_rows = [
+        row.get("production_model_usage")
+        for row in all_rows
+        if isinstance(row.get("production_model_usage"), dict)
+    ]
+    reported_usage_rows = [
+        row for row in production_usage_rows if row.get("usage_status") in {"complete", "partial"}
+    ]
+    summary["production_model_usage"] = {
+        "usage_status": (
+            "complete"
+            if production_usage_rows and all(row.get("usage_status") == "complete" for row in production_usage_rows)
+            else "partial" if reported_usage_rows else "unavailable"
+        ),
+        "model_id": "axteam/Qwen3.5-4B-AWQ-4bit",
+        "prompt_tokens_total": (
+            sum(int(row.get("prompt_tokens") or 0) for row in reported_usage_rows)
+            if reported_usage_rows else None
+        ),
+        "completion_tokens_total": (
+            sum(int(row.get("completion_tokens") or 0) for row in reported_usage_rows)
+            if reported_usage_rows else None
+        ),
+        "total_tokens": (
+            sum(int(row.get("total_tokens") or 0) for row in reported_usage_rows)
+            if reported_usage_rows else None
+        ),
+        "reported_request_count": sum(int(row.get("reported_usage_request_count") or 0) for row in production_usage_rows),
+        "missing_usage_request_count": sum(int(row.get("missing_usage_request_count") or 0) for row in production_usage_rows),
+    }
+    production_cost_rows = [
+        row.get("production_model_cost")
+        for row in all_rows
+        if isinstance(row.get("production_model_cost"), dict)
+        and isinstance(row["production_model_cost"].get("estimated_total_compute_cost_usd"), (int, float))
+    ]
+    summary["production_compute_cost"] = {
+        "estimate_status": "estimated" if production_cost_rows else "unavailable",
+        "currency": "USD",
+        "estimated_total_compute_cost_usd": (
+            round(sum(float(row["estimated_total_compute_cost_usd"]) for row in production_cost_rows), 8)
+            if production_cost_rows else None
+        ),
+        "estimated_mean_compute_cost_per_question_usd": (
+            round(
+                sum(float(row["estimated_total_compute_cost_usd"]) for row in production_cost_rows)
+                / len(production_cost_rows),
+                8,
+            )
+            if production_cost_rows else None
+        ),
+        "priced_request_count": len(production_cost_rows),
+        "cost_basis": (
+            "Per-request Modal L4 + requested CPU + requested memory allocation estimate; excludes queue/startup, "
+            "post-request idle, storage, egress, GCP and account-level adjustments."
+        ),
+    }
 
     summary["latency_diagnostics"] = {
         "mean_total_wall_seconds_including_modal_queue": _average(latency_values),
