@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from huggingface_hub import HfApi
 
 from research_core.vllm_runtime import build_qwen35_vllm_command
 from research_core.llm import OpenAICompatibleChatModel
@@ -51,6 +50,8 @@ class Qwen35VllmJudge:
         self.log_path = Path(log_path)
         self._log_handle: Any = None
         self.process: subprocess.Popen | None = None
+
+        from huggingface_hub import HfApi
 
         hf_api = HfApi(token=hf_token)
         info = hf_api.model_info(repo_id=model_id, revision=requested_revision)
