@@ -23,10 +23,10 @@ from .preparation import (
 )
 from .production_judge import _parse_json, judge_frames_report
 from .production_runner import run_production_frames_experiment
+from research_core.llm import ModelUsageAccumulator, bind_model_usage_recorder
+
 from .runner import run_experiment
 from .vllm_judge import Qwen35VllmJudge
-
-from research_core.llm import ModelUsageAccumulator, bind_model_usage_recorder
 
 load_dotenv()
 
