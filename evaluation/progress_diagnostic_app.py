@@ -56,6 +56,8 @@ def inspect_progress() -> dict[str, Any]:
             if not run_dir.is_dir():
                 continue
             files = {}
+            prediction_rows = []
+            run_manifest = {}
             for name in (
                 "run_manifest.json",
                 "dataset_manifest.json",
@@ -69,9 +71,37 @@ def inspect_progress() -> dict[str, Any]:
                         "line_count": sum(1 for _ in path.open("r", encoding="utf-8"))
                         if name.endswith(".jsonl") else None,
                     }
+                    if name == "run_manifest.json":
+                        try:
+                            run_manifest = json.loads(path.read_text(encoding="utf-8"))
+                        except (OSError, json.JSONDecodeError):
+                            run_manifest = {"parse_error": True}
+                    if name == "predictions.jsonl":
+                        try:
+                            with path.open("r", encoding="utf-8") as handle:
+                                for line in handle:
+                                    if not line.strip():
+                                        continue
+                                    row = json.loads(line)
+                                    prediction_rows.append({
+                                        "task_id": row.get("task_id"),
+                                        "status": row.get("status"),
+                                        "evaluation_status": row.get("evaluation_status"),
+                                        "agent_model_id": row.get("agent_model_id"),
+                                        "evaluator_model_id": row.get("evaluator_model_id"),
+                                        "predicted_answer_present": bool(row.get("predicted_answer")),
+                                        "judge_error": row.get("answer_extraction", {}).get("judge_error"),
+                                        "error": row.get("error"),
+                                    })
+                        except (OSError, json.JSONDecodeError):
+                            prediction_rows = [{"parse_error": True}]
             if run_dir.name.startswith(("pilot-", "primary-", "repeat-")):
                 pilot_dirs.append({
                     "run_tag": run_dir.name,
+                    "manifest_status": run_manifest.get("status"),
+                    "manifest_completed_count": run_manifest.get("completed_count"),
+                    "manifest_failed_count": run_manifest.get("failed_count"),
+                    "predictions": prediction_rows,
                     "files": files,
                 })
     return {
