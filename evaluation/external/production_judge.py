@@ -84,22 +84,55 @@ def judge_frames_report(
             "agent_lexical_status": claim.get("status"),
         })
 
-    # Stage 1: freeze the production agent's final answer without exposing gold labels.
-    # Use the structured report.answer field verbatim rather than asking the judge model
-    # to regenerate it. This prevents the evaluator from silently omitting or rewriting
-    # the answer that it is supposed to assess.
-    raw_predicted_answer = report.get("answer")
-    if not isinstance(raw_predicted_answer, str) or not raw_predicted_answer.strip():
+    raw_report_answer = report.get("answer")
+    if not isinstance(raw_report_answer, str) or not raw_report_answer.strip():
         raise ValueError(
             "The production report has an empty answer field; this question cannot receive an answer score."
         )
-    predicted_answer = raw_predicted_answer.strip()
 
-    # Stage 2: the gold answer is supplied only after the extracted answer is frozen.
+    # Stage 1: extract an answer-only span without exposing the reference answer
+    # or any dataset annotations. The extracted text must be a literal substring
+    # of the production report, so the evaluator cannot silently rewrite it.
+    extraction_payload = {
+        "task": "extract_answer_span",
+        "question": item.question,
+        "production_report_answer_verbatim": raw_report_answer,
+    }
+    extraction_prompt = (
+        "You are extracting the answer from a completed research report for benchmark scoring. "
+        "The question and production report answer are the only inputs. You must not use outside "
+        "knowledge or infer facts that are not explicitly stated in the report. Return the shortest "
+        "complete answer-only span that directly answers the question, preserving names, numbers, "
+        "dates, units and material qualifiers. The predicted_answer MUST be copied character-for-character "
+        "as one contiguous substring of production_report_answer_verbatim. Do not add explanations, "
+        "Markdown, labels, citations or surrounding prose. If the report does not state a usable answer, "
+        "return an empty predicted_answer. Return JSON only with predicted_answer and extraction_reason."
+    )
+    extraction_result = _parse_json(
+        judge.complete(
+            extraction_prompt,
+            json.dumps(extraction_payload, ensure_ascii=False),
+            temperature=0.0,
+        )
+    )
+    predicted_answer = extraction_result.get("predicted_answer")
+    if not isinstance(predicted_answer, str):
+        raise TypeError("Independent answer extractor must return predicted_answer as a string.")
+    predicted_answer = predicted_answer.strip()
+    if not predicted_answer:
+        raise ValueError("Independent answer extractor could not find an answer span in the production report.")
+    if predicted_answer not in raw_report_answer:
+        raise ValueError(
+            "Independent answer extractor returned text that is not a verbatim contiguous substring of the production report."
+        )
+
+    # Stage 2: only after the answer span has been frozen do we reveal the
+    # reference answer and ask the evaluator to score the answer and citations.
     evaluation_payload = {
         "question": item.question,
         "reference_answer": item.reference_answer,
-        "production_report_answer_verbatim": predicted_answer,
+        "predicted_answer_extracted_verbatim": predicted_answer,
+        "production_report_answer_verbatim": raw_report_answer[:18000],
         "generated_report": str(report.get("answer") or "")[:18000],
         "generated_claims": claims[:30],
         "sources_and_retrieved_excerpts": sources[:12],
@@ -115,10 +148,10 @@ def judge_frames_report(
         ],
     }
     scoring_prompt = (
-        "You are an independent evaluator of a completed research report. The production report answer "
-        "was copied verbatim from report.answer before you saw the reference answer. Do not change "
-        "production_report_answer_verbatim. "
-        "Compare it with the reference answer, accepting equivalent wording but preserving material "
+        "You are an independent evaluator of a completed research report. The predicted answer was "
+        "already extracted and frozen as a verbatim substring before you saw the reference answer. Do not "
+        "rewrite predicted_answer_extracted_verbatim. Compare it with the reference answer, accepting "
+        "equivalent wording but preserving material "
         "qualifiers, dates, names and units. Do not solve the question from outside knowledge. "
         "Also assess every report claim using only the supplied retrieved-source excerpts. Do not "
         "assume the agent's verification labels are correct. Return JSON only with: "
@@ -223,8 +256,10 @@ def judge_frames_report(
     )
 
     return {
-        "predicted_answer": predicted_answer.strip(),
-        "answer_extraction_reason": "Copied verbatim from the production report answer field.",
+        "predicted_answer": predicted_answer,
+        "production_report_answer_verbatim": raw_report_answer,
+        "answer_extraction_reason": str(extraction_result.get("extraction_reason") or "Extracted as a verbatim substring of the production report answer."),
+
         "judgment": {
             "answer_verdict": verdict,
             "answer_reason": str(result.get("answer_reason") or ""),
@@ -249,9 +284,9 @@ def judge_frames_report(
                 "It is not human-adjudicated ground truth and may make evaluator errors."
             ),
         },
-        "extractor_model": None,
-        "extractor_revision": None,
-        "extractor_type": "verbatim_production_report_answer",
+        "extractor_model": judge_model_id,
+        "extractor_revision": judge_revision,
+        "extractor_type": "independent_model_answer_extraction",
         "judge_model": judge_model_id,
         "judge_revision": judge_revision,
         "judge_status": "completed",
