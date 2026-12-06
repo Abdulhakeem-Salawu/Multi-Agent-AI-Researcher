@@ -69,12 +69,15 @@ def _fallback_report_answer_span(raw_answer: str, question: str) -> tuple[str, s
     else:
         anchors = ()
 
-    unavailable = re.compile(
-        r"(?i)(?:cannot be determined|cannot be calculated|cannot be performed|"
+    unavailable_pattern = (
+        r"(?:cannot be determined|cannot be calculated|cannot be performed|"
         r"could not be determined|is not provided|are not provided|remains unknown|"
         r"insufficient evidence)"
     )
-    candidates = list(re.finditer(r"[^.!?\n]*" + unavailable.pattern[4:-1] + r"[^.!?\n]*[.!?]?", raw_answer))
+    candidates = list(re.finditer(
+        r"(?i)[^.!?\\n]*(?:" + unavailable_pattern + r")[^.!?\\n]*[.!?]?",
+        raw_answer,
+    ))
     for match in reversed(candidates):
         sentence = match.group(0).strip()
         if not sentence or not any(anchor in sentence.casefold() for anchor in anchors):
