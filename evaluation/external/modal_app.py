@@ -624,3 +624,187 @@ def main(
         model_revision=model_revision,
     )
     print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+@app.function(
+    image=qwen_image,
+    cpu=8,
+    memory=32768,
+    timeout=6 * 60 * 60,
+    max_containers=2,
+    volumes={
+        str(VOLUME_ROOT): benchmark_volume,
+        "/root/.cache/huggingface": evaluator_cache_volume,
+    },
+    secrets=[runtime_secret],
+)
+def execute_production_frames_batch(
+    *,
+    limit: int = 3,
+    offset: int = 0,
+    run_tag: str = "pilot-0000",
+    source_commit: str = "",
+    seed: int = 42,
+    retrieval_k: int = 10,
+) -> dict[str, Any]:
+    """Run a contiguous FRAMES batch on the deployed production Modal class."""
+    if limit < 1 or offset < 0 or offset + limit > 824:
+        raise ValueError("Require 1 <= limit, offset >= 0 and offset + limit <= 824.")
+    selected_tag = safe_run_tag(run_tag)
+    benchmark_volume.reload()
+
+    input_path = DATA_ROOT / "frames" / "test.tsv"
+    sidecar_path = input_path.with_name(input_path.name + ".manifest.json")
+    dataset_manifest_path = RUNS_ROOT / "frames" / "dataset_manifest.json"
+    if not input_path.is_file() or not sidecar_path.is_file() or not dataset_manifest_path.is_file():
+        raise FileNotFoundError(
+            "The already-downloaded FRAMES file, its sidecar manifest and the inspected dataset manifest "
+            "must all exist. This production evaluation does not download or replace datasets."
+        )
+
+    file_sha = _file_sha256(input_path)
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    inspected = json.loads(dataset_manifest_path.read_text(encoding="utf-8"))
+    if (
+        file_sha != inspected.get("source_sha256")
+        or file_sha != sidecar.get("sha256")
+        or sidecar.get("upstream_revision") != DOWNLOADS["frames"]["revision"]
+        or int(sidecar.get("record_count", 0)) != 824
+    ):
+        raise RuntimeError(
+            "FRAMES file checksum/revision/record-count validation failed. The source file was left unchanged."
+        )
+
+    records = load_frames_tsv(input_path)
+    if len(records) != 824 or len({item.task_id for item in records}) != 824:
+        raise RuntimeError("FRAMES must contain exactly 824 records with unique IDs.")
+
+    # Resolve the already-deployed production class rather than building a second graph/model.
+    production_class = modal.Cls.from_name(PRODUCTION_APP_NAME, "SnapshotEnabledResearchWorker")
+    production_worker = production_class()
+    production_warmup = production_worker.warmup_snapshot.remote()
+    if not isinstance(production_warmup, dict) or production_warmup.get("status") != "ok":
+        raise RuntimeError(f"Production research worker failed its warm-up check: {production_warmup!r}")
+    agent_model_id = str(production_warmup.get("model") or DEFAULT_MODEL_ID)
+    if agent_model_id != "axteam/Qwen3.5-4B-AWQ-4bit":
+        raise RuntimeError(
+            f"Production worker model mismatch: expected axteam/Qwen3.5-4B-AWQ-4bit, got {agent_model_id}."
+        )
+
+    from huggingface_hub import HfApi
+    from research_core.llm import TransformersQwen3ChatModel
+    from research_agent.dependencies import ResearchSettings
+
+    agent_model_info = HfApi(token=os.getenv("HF_TOKEN")).model_info(
+        repo_id=agent_model_id,
+        revision="main",
+    )
+    agent_revision_at_evaluation = str(agent_model_info.sha or "unknown")
+    evaluator_model = TransformersQwen3ChatModel(
+        DEFAULT_EVALUATOR_MODEL_ID,
+        revision="main",
+        hf_token=os.getenv("HF_TOKEN"),
+        max_new_tokens=768,
+        max_input_tokens=20000,
+        enable_thinking=False,
+    )
+    evaluator_cache_volume.commit()
+
+    progress_store = modal.Dict.from_name(
+        PRODUCTION_PROGRESS_STORE_NAME,
+        create_if_missing=True,
+    )
+
+    def call_research(item, request_id):
+        api_created_at = datetime.now(timezone.utc).isoformat()
+        progress_store[request_id] = {
+            "request_id": request_id,
+            "status": "queued",
+            "stage": "Queued for production GPU worker",
+            "events": [],
+            "last_event_id": 0,
+            "updated_at": api_created_at,
+            "api_job_created_at": api_created_at,
+        }
+        # This invokes the deployed production class and the exact normal LangGraph
+        # research worker. It bypasses only the GCP OAuth/API wrapper.
+        report = production_worker.run_research_task.remote(item.question, request_id)
+        progress = dict(progress_store.get(request_id, {}) or {})
+        if not isinstance(report, dict):
+            raise TypeError("Deployed production worker returned a non-object report.")
+        progress.setdefault("status", "completed")
+        return report, progress
+
+    def extract_answer(item, report):
+        return judge_frames_report(
+            item,
+            report,
+            evaluator_model,
+            judge_model_id=DEFAULT_EVALUATOR_MODEL_ID,
+            judge_revision=evaluator_model.resolved_revision,
+        )
+
+    settings = ResearchSettings.from_environment()
+    output_dir = RUNS_ROOT / "frames" / selected_tag
+    result = run_production_frames_experiment(
+        records,
+        input_path,
+        output_dir,
+        limit=limit,
+        offset=offset,
+        seed=seed,
+        k=retrieval_k,
+        agent_model_id=agent_model_id,
+        agent_model_revision=agent_revision_at_evaluation,
+        evaluator_model_id=DEFAULT_EVALUATOR_MODEL_ID,
+        evaluator_model_revision=evaluator_model.resolved_revision,
+        source_commit=source_commit or os.getenv("GITHUB_SHA"),
+        call_research=call_research,
+        extract_answer=extract_answer,
+    )
+    result["run_tag"] = selected_tag
+    result["dataset"] = {
+        "record_count": len(records),
+        "input_sha256": file_sha,
+        "upstream_revision": sidecar.get("upstream_revision"),
+        "selected_task_ids": records[offset:offset + limit] and [x.task_id for x in records[offset:offset + limit]],
+    }
+    result["production_worker"] = production_warmup
+    result["configuration"] = {
+        "max_queries": settings.max_queries,
+        "max_results_per_query": settings.max_results_per_query,
+        "max_evidence_sources": settings.max_evidence_sources,
+        "max_research_rounds": settings.max_research_rounds,
+        "retrieval_mode": settings.retrieval_mode,
+        "reranker_enabled": settings.reranker_enabled,
+        "semantic_model_name": settings.semantic_model_name,
+        "reranker_model_name": settings.reranker_model_name,
+        "note": (
+            "These are the benchmark controller's environment defaults; the deployed worker uses "
+            "the same values from its deployment environment. The production worker's warm-up does not "
+            "expose its resolved model commit SHA, so model Hub SHA here is the Hub main revision at evaluation time."
+        ),
+    }
+    benchmark_volume.commit()
+    return result
+
+
+@app.local_entrypoint()
+def run_production_frames_batch(
+    limit: int = 3,
+    offset: int = 0,
+    run_tag: str = "pilot-0000",
+    source_commit: str = "",
+    seed: int = 42,
+    retrieval_k: int = 10,
+) -> None:
+    """Invoke the separate evaluation runner; the deployed production app is never redeployed."""
+    result = execute_production_frames_batch.remote(
+        limit=limit,
+        offset=offset,
+        run_tag=run_tag,
+        source_commit=source_commit,
+        seed=seed,
+        retrieval_k=retrieval_k,
+    )
+    print(json.dumps(result, indent=2, ensure_ascii=False), flush=True)
