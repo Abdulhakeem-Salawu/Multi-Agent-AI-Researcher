@@ -105,9 +105,11 @@ def score_frames_production_report(
     if not isinstance(predicted_answer, str):
         predicted_answer = ""
 
+    # The evaluator copies report.answer verbatim; scoring must not depend on a
+    # legacy extractor_type marker that is no longer part of the judge response.
     answer_metrics = (
         score_frames_answer(predicted_answer, str(item.reference_answer or ""))
-        if predicted_answer.strip() and extraction.get("extractor_type") == "independent_model_answer_extraction"
+        if predicted_answer.strip()
         else {"exact_match": None, "token_f1": None}
     )
     from evaluation.metrics import retrieval_metrics as _retrieval_metrics
