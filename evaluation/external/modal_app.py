@@ -850,14 +850,26 @@ def execute_production_frames_batch(
 
     def extract_answer(item, report):
         judge_usage = ModelUsageAccumulator()
+        extraction = None
+        last_error = None
+        # One bounded retry protects the pilot from transient truncated/invalid
+        # structured output without hiding a persistent evaluator failure.
         with bind_model_usage_recorder(judge_usage.add):
-            extraction = judge_frames_report(
-                item,
-                report,
-                evaluator_model,
-                judge_model_id=DEFAULT_EVALUATOR_MODEL_ID,
-                judge_revision=evaluator_model.resolved_revision,
-            )
+            for attempt in range(1, 3):
+                try:
+                    extraction = judge_frames_report(
+                        item,
+                        report,
+                        evaluator_model,
+                        judge_model_id=DEFAULT_EVALUATOR_MODEL_ID,
+                        judge_revision=evaluator_model.resolved_revision,
+                    )
+                    extraction["judge_attempt_count"] = attempt
+                    break
+                except Exception as exc:  # noqa: BLE001 - retry once, then let runner record the failure.
+                    last_error = exc
+        if extraction is None:
+            raise RuntimeError(f"Independent evaluator failed after 2 attempts: {type(last_error).__name__}: {last_error}") from last_error
         extraction["judge_usage"] = judge_usage.snapshot()
         extraction["judge_usage"]["model_id"] = DEFAULT_EVALUATOR_MODEL_ID
         extraction["judge_usage"]["model_revision"] = evaluator_model.resolved_revision
