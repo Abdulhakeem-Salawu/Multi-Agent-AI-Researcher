@@ -13,6 +13,8 @@ from typing import Any
 import modal
 from dotenv import load_dotenv
 
+from research_core.llm import ModelUsageAccumulator, bind_model_usage_recorder
+
 from .adapters import load_browsecomp_plus_jsonl, load_deepresearch_bench_ii_jsonl, load_frames_tsv
 from .corpus import BrowseCompPlusCorpusSearchProvider, build_browsecomp_plus_index
 from .downloads import DOWNLOADS, download_benchmark_file
@@ -23,8 +25,6 @@ from .preparation import (
 )
 from .production_judge import _parse_json, judge_frames_report
 from .production_runner import run_production_frames_experiment
-from research_core.llm import ModelUsageAccumulator, bind_model_usage_recorder
-
 from .runner import run_experiment
 from .vllm_judge import Qwen35VllmJudge
 
