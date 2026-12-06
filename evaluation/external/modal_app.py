@@ -798,7 +798,7 @@ def execute_production_frames_batch(
         "effective search/retrieval settings are not exposed by its warm-up response and are not assumed "
         "to be identical."
     )
-    run_manifest_path.write_text(json.dumps(run_manifest, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
+    run_manifest_path.write_text(json.dumps(run_manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     result["configuration"] = {
         "max_queries": settings.max_queries,
         "max_results_per_query": settings.max_results_per_query,
