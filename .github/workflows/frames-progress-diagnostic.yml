@@ -1,4 +1,4 @@
-# Re-read the Modal progress store after the corrected FRAMES pilot started.
+# Capture a second read of the Modal progress store during the bounded pilot.
 name: Inspect live Modal evaluation progress
 
 on:
