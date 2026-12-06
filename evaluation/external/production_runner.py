@@ -1095,7 +1095,7 @@ def run_production_frames_experiment(
         and isinstance(row["production_model_cost"].get("estimated_total_compute_cost_usd"), (int, float))
     ]
     summary["production_compute_cost"] = {
-        "estimate_status": "estimated" if production_cost_rows else "unavailable",
+        "estimate_status": "estimated_lower_bound" if production_cost_rows else "unavailable",
         "currency": "USD",
         "estimated_total_compute_cost_usd": (
             round(sum(float(row["estimated_total_compute_cost_usd"]) for row in production_cost_rows), 8)
