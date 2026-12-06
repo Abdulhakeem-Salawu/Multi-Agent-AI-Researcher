@@ -403,11 +403,11 @@ def aggregate_frames_run(
         "total": round(total_cost, 8) if total_cost is not None else None,
         "currency": "USD",
         "priced_request_count": len(cost_rows),
-        "status": "estimated" if cost_rows else "unavailable",
+        "status": "estimated_lower_bound" if cost_rows else "unavailable",
         "basis": (
-            "Per-request Modal L4 GPU + requested CPU + requested memory estimate, allocated over "
-            "snapshot-wake plus worker-execution seconds. Excludes queue/startup, post-request idle, "
-            "storage, egress, GCP and account-level credits/adjustments."
+            "Lower-bound per-request Modal L4 GPU + requested CPU + requested memory estimate, allocated "
+            "over snapshot-wake plus worker-execution seconds. Excludes container load, queue, post-request "
+            "billing window, storage, egress, GCP and account-level credits/adjustments."
         ),
         "pricing_source": "https://modal.com/pricing",
     }
