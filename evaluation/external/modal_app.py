@@ -24,6 +24,9 @@ from .preparation import (
 from .production_judge import _parse_json, judge_frames_report
 from .production_runner import run_production_frames_experiment
 from .runner import run_experiment
+from .vllm_judge import Qwen35VllmJudge
+
+from research_core.llm import ModelUsageAccumulator, bind_model_usage_recorder
 
 load_dotenv()
 
@@ -114,6 +117,41 @@ qwen_image = (
         "json-repair>=0.30",
         "accelerate>=1.0",
         "safetensors>=0.4",
+    )
+    .add_local_python_source(*LOCAL_PYTHON_PACKAGES)
+)
+
+# The FRAMES judge uses the same tested vLLM image/constraints as production.
+# This keeps AWQ INT4 loading on the supported vLLM 0.32 path instead of the
+# unvalidated Transformers loading path for this 4B checkpoint.
+vllm_evaluator_image = (
+    modal.Image.from_registry("vllm/vllm-openai:v0.32.0", add_python="3.11")
+    .entrypoint([])
+    .env({
+        "HF_HOME": "/root/.cache/huggingface",
+        "VLLM_NO_USAGE_STATS": "1",
+    })
+    .add_local_file(
+        "deployment/vllm-constraints.txt",
+        "/root/vllm-constraints.txt",
+        copy=True,
+    )
+    .run_commands(
+        "uv pip install --system --constraint /root/vllm-constraints.txt "
+        "'modal>=1.6.4,<2.0.0' "
+        "'langgraph>=1.2.24,<2.0.0' "
+        "'httpx>=0.27' "
+        "'pydantic>=2.8' "
+        "'python-dotenv>=1.0' "
+        "'datasets>=3.0,<5.0' "
+        "'prometheus-client>=0.21' "
+        "'opentelemetry-api>=1.27' "
+        "'opentelemetry-sdk>=1.27' "
+        "'opentelemetry-exporter-otlp-proto-http>=1.27' "
+        "'langfuse>=5.0,<6' "
+        "'google-cloud-firestore>=2.16' "
+        "'google-auth[requests]>=2.35' "
+        "'json-repair>=0.30'"
     )
     .add_local_python_source(*LOCAL_PYTHON_PACKAGES)
 )
@@ -286,7 +324,7 @@ def _validate_runtime_config(dataset_id: str) -> None:
 
 
 @app.function(
-    image=qwen_image,
+    image=vllm_evaluator_image,
     gpu="L4",
     cpu=8,
     memory=32768,
