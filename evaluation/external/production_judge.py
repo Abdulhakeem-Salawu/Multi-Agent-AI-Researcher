@@ -145,7 +145,8 @@ def judge_frames_report(
             raise ValueError(f"Independent evaluator {field} must be an integer from 0 to 4.")
         scores[field] = value
 
-    expected_claim_ids = {row["claim_id"] for row in claims}
+    expected_claims = {row["claim_id"]: row for row in claims}
+    expected_claim_ids = set(expected_claims)
     reviews = result.get("citation_claim_reviews")
     if not isinstance(reviews, list):
         raise TypeError("Independent evaluator citation_claim_reviews must be a list.")
