@@ -1,6 +1,6 @@
 name: FRAMES production pilot
 
-# Re-run the bounded pilot after answer-span fallback and explicit judge-coverage scoring fixes.
+# Re-run the bounded pilot after JSON-constrained judging and report-conclusion answer fallback fixes.
 on:
   push:
     branches: ["evaluation/production-frames-baseline"]
