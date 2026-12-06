@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from evaluation.external.models import ExternalBenchmarkItem
 from evaluation.external.production_runner import (
+    _canonical_article_url,
     score_frames_production_report,
     select_frames_sample,
     summarize_production_frames_run,
@@ -38,8 +39,16 @@ def make_execution() -> dict:
                 "answer_verdict": "correct",
                 "factual_correctness_score": 4,
                 "faithfulness_score": 4,
+                "claims_expected_for_judgment": 1,
+                "citation_support_rate": 1.0,
                 "citation_claim_reviews": [
-                    {"claim_id": "claim-1", "verdict": "supported", "reason": "Direct quote support."}
+                    {
+                        "claim_id": "claim-1",
+                        "verdict": "supported",
+                        "cited_source_ids": ["S1"],
+                        "reason": "Direct quote support.",
+                        "evidence_quote": "Example City is the capital of Exampleland.",
+                    }
                 ],
             },
         },
@@ -107,6 +116,8 @@ def test_production_report_scorecard_separates_gold_scores_from_diagnostics() ->
     assert "does not supply gold" in metrics["claim_verification_diagnostics"]["interpretation"]
     assert metrics["independent_judge"]["answer_verdict"] == "correct"
     assert metrics["independent_judge"]["claim_to_evidence_support_rate"] == 1.0
+    assert metrics["independent_judge"]["citation_support_rate"] == 1.0
+    assert metrics["independent_judge"]["claim_judgment_coverage_rate"] == 1.0
 
 
 def test_production_summary_keeps_judge_caveat_and_category_counts() -> None:
@@ -124,3 +135,16 @@ def test_production_summary_keeps_judge_caveat_and_category_counts() -> None:
     assert summary["end_to_end_answer_metrics"]["judge_independence"] == "separate checkpoint from production Qwen3.5-4B agent"
     assert summary["end_to_end_answer_metrics"]["semantic_answer_accuracy"] == 1.0
     assert summary["reasoning_type_counts"] == {"multi-hop": 1}
+
+
+
+def test_canonical_wikipedia_url_matching_is_strict_but_normalizes_common_variants() -> None:
+    desktop = "https://en.wikipedia.org/wiki/Example_City"
+    mobile = "https://m.en.wikipedia.org/wiki/Example%20City?oldid=123#History"
+    www = "http://www.en.wikipedia.org/wiki/Example_City/"
+    unrelated = "https://en.wikipedia.org/wiki/Example_City_Park"
+
+    assert _canonical_article_url(desktop) == _canonical_article_url(mobile)
+    assert _canonical_article_url(desktop) == _canonical_article_url(www)
+    assert _canonical_article_url(desktop) != _canonical_article_url(unrelated)
+    assert _canonical_article_url("https://example.com/wiki/Example_City") != _canonical_article_url(desktop)
