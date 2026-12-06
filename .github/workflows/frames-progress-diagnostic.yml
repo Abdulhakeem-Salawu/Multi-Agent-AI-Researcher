@@ -11,6 +11,7 @@ on:
       - evaluation/external/production_judge.py
       - evaluation/external/modal_app.py
       - evaluation/external/final_report.py
+      - .github/workflows/frames-production-pilot.yml
   workflow_dispatch:
 
 permissions:
