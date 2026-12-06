@@ -8,8 +8,8 @@ from typing import Any
 
 import httpx
 
-from research_core.vllm_runtime import build_qwen35_vllm_command
 from research_core.llm import OpenAICompatibleChatModel
+from research_core.vllm_runtime import build_qwen35_vllm_command
 
 
 class Qwen35VllmJudge:
