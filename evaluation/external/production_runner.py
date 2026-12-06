@@ -77,9 +77,10 @@ def score_frames_production_report(
     if not isinstance(predicted_answer, str):
         predicted_answer = ""
 
-    answer_metrics = score_frames_answer(
-        predicted_answer,
-        str(item.reference_answer or ""),
+    answer_metrics = (
+        score_frames_answer(predicted_answer, str(item.reference_answer or ""))
+        if predicted_answer.strip() and extraction.get("extractor_type") == "independent_model_answer_extraction"
+        else {"exact_match": None, "token_f1": None}
     )
     retrieval_metrics = score_frames_retrieval(item, source_urls, k=k)
     from evaluation.metrics import retrieval_metrics as _retrieval_metrics
@@ -170,8 +171,9 @@ def score_frames_production_report(
 
     citations = _CITATION_RE.findall(str(report.get("answer") or ""))
     valid_citations = sum(1 for citation in citations if citation in source_ids)
+    candidate_claims = [row for row in (report.get("claims") or []) if isinstance(row, dict)]
     claim_citation_rows = []
-    for claim in candidate_claims if "candidate_claims" in locals() else (report.get("claims") or []):
+    for claim in candidate_claims:
         if not isinstance(claim, dict):
             continue
         claim_source_ids = [str(value) for value in (claim.get("cited_sources") or [])]
@@ -208,8 +210,6 @@ def score_frames_production_report(
 
     verifications = report.get("claim_verifications") or []
     verifications = [row for row in verifications if isinstance(row, dict)]
-    candidate_claims = report.get("claims") or []
-    candidate_claims = [row for row in candidate_claims if isinstance(row, dict)]
     status_counts = Counter(str(row.get("status") or "unknown") for row in verifications)
 
     all_spans: list[dict[str, Any]] = []
