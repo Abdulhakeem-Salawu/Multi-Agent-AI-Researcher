@@ -596,6 +596,7 @@ def run_production_frames_experiment(
     limit: int,
     offset: int = 0,
     seed: int = 42,
+    sample_mode: str = "contiguous",
     k: int = 10,
     agent_model_id: str,
     agent_model_revision: str,
@@ -605,14 +606,23 @@ def run_production_frames_experiment(
     call_research: Callable[[ExternalBenchmarkItem, str], tuple[dict[str, Any], dict[str, Any]]],
     extract_answer: Callable[[ExternalBenchmarkItem, dict[str, Any]], dict[str, Any]],
 ) -> dict[str, Any]:
-    """Run a contiguous FRAMES slice through the deployed production Modal worker."""
+    """Run a reproducible FRAMES slice through the deployed production Modal worker."""
     if offset < 0:
         raise ValueError("offset must be non-negative.")
     if limit < 1 or k < 1:
         raise ValueError("limit and k must be positive.")
     if len(records) != 824:
         raise ValueError(f"Expected the complete 824-question FRAMES split; received {len(records)} records.")
-    selected = records[offset:offset + limit]
+    if sample_mode == "contiguous":
+        selected = records[offset:offset + limit]
+        sample_strategy = "contiguous_original_order"
+    elif sample_mode == "seeded_random":
+        if offset != 0:
+            raise ValueError("seeded_random sampling requires offset=0.")
+        selected = select_frames_sample(records, limit=limit, seed=seed)
+        sample_strategy = "random_sample_sorted_by_original_id"
+    else:
+        raise ValueError("sample_mode must be contiguous or seeded_random.")
     if not selected:
         raise ValueError("The selected FRAMES batch is empty.")
     if len({item.task_id for item in records}) != 824:
@@ -664,7 +674,7 @@ def run_production_frames_experiment(
         "dataset_record_count": len(records),
         "dataset_manifest_path": str(destination / "dataset_manifest.json"),
         "selected_task_ids": [item.task_id for item in selected],
-        "sample_strategy": "complete_split_contiguous_original_order",
+        "sample_strategy": sample_strategy,
         "sample_seed": seed,
         "offset": offset,
         "limit": limit,
