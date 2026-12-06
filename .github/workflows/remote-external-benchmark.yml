@@ -3,7 +3,7 @@ name: remote-external-benchmark
 on:
   push:
     branches:
-      - feature/langgraph-foundation
+      - evaluation/production-frames-baseline
     paths:
       - .github/workflows/remote-external-benchmark.yml
       - evaluation/external/modal_app.py
@@ -33,11 +33,12 @@ on:
         required: true
         type: choice
         options:
+          - inspect-existing
           - prepare
           - build-corpus
           - run
           - all
-        default: prepare
+        default: inspect-existing
       limit:
         description: Number of benchmark questions to evaluate (ignored for preparation)
         required: true
@@ -95,7 +96,7 @@ jobs:
       LANGFUSE_TRACE_CONTENT: ${{ vars.LANGFUSE_TRACE_CONTENT || 'true' }}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${{ vars.OTEL_EXPORTER_OTLP_ENDPOINT }}
       DATASET_ID: ${{ inputs.dataset_id || 'frames' }}
-      STAGE: ${{ inputs.stage || 'prepare' }}
+      STAGE: ${{ inputs.stage || 'inspect-existing' }}
       LIMIT: ${{ inputs.limit || 3 }}
       OFFSET: ${{ inputs.offset || 0 }}
       LANGUAGE_FILTER: ${{ inputs.language || '' }}
