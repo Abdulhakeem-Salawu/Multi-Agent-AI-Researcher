@@ -44,6 +44,23 @@ def _parse_json(raw: str) -> dict[str, Any]:
     return parsed
 
 
+def _fallback_final_answer_span(raw_answer: str) -> str | None:
+    """Extract a visibly labelled final answer when the model extractor emits unusable output.
+
+    This fallback never sees benchmark labels. It only accepts a short bold span that
+    appears after an explicit 'Final Answer' heading/marker in the production report.
+    """
+    markers = list(re.finditer(r"(?i)final\\s+answer(?:\\s+formulation)?", raw_answer))
+    if not markers:
+        return None
+    tail = raw_answer[markers[-1].end():markers[-1].end() + 1600]
+    match = re.search(r"\\*\\*([^*\\n]{1,160})\\*\\*", tail)
+    if not match:
+        return None
+    candidate = match.group(1).strip()
+    return candidate if candidate and candidate in raw_answer else None
+
+
 def judge_frames_report(
     item: ExternalBenchmarkItem,
     report: dict[str, Any],
@@ -108,23 +125,39 @@ def judge_frames_report(
         "Markdown, labels, citations or surrounding prose. If the report does not state a usable answer, "
         "return an empty predicted_answer. Return JSON only with predicted_answer and extraction_reason."
     )
-    extraction_result = _parse_json(
-        judge.complete(
-            extraction_prompt,
-            json.dumps(extraction_payload, ensure_ascii=False),
-            temperature=0.0,
+    extractor_type = "independent_model_answer_extraction"
+    extraction_error = None
+    try:
+        extraction_result = _parse_json(
+            judge.complete(
+                extraction_prompt,
+                json.dumps(extraction_payload, ensure_ascii=False),
+                temperature=0.0,
+            )
         )
-    )
-    predicted_answer = extraction_result.get("predicted_answer")
-    if not isinstance(predicted_answer, str):
-        raise TypeError("Independent answer extractor must return predicted_answer as a string.")
-    predicted_answer = predicted_answer.strip()
-    if not predicted_answer:
-        raise ValueError("Independent answer extractor could not find an answer span in the production report.")
-    if predicted_answer not in raw_report_answer:
-        raise ValueError(
-            "Independent answer extractor returned text that is not a verbatim contiguous substring of the production report."
-        )
+        predicted_answer = extraction_result.get("predicted_answer")
+        if not isinstance(predicted_answer, str):
+            raise TypeError("Independent answer extractor must return predicted_answer as a string.")
+        predicted_answer = predicted_answer.strip()
+        if not predicted_answer:
+            raise ValueError("Independent answer extractor could not find an answer span in the production report.")
+        if predicted_answer not in raw_report_answer:
+            raise ValueError(
+                "Independent answer extractor returned text that is not a verbatim contiguous substring of the production report."
+            )
+    except Exception as exc:  # noqa: BLE001 - use only a visibly labelled report answer as a deterministic fallback.
+        extraction_error = f"{type(exc).__name__}: {exc}"
+        predicted_answer = _fallback_final_answer_span(raw_report_answer)
+        if not predicted_answer:
+            raise
+        extraction_result = {
+            "predicted_answer": predicted_answer,
+            "extraction_reason": (
+                "The evaluator extraction response was unusable. A short bold span was copied from "
+                "the production report after its explicit Final Answer marker."
+            ),
+        }
+        extractor_type = "deterministic_explicit_final_answer_fallback"
 
     # Stage 2: only after the answer span has been frozen do we reveal the
     # reference answer and ask the evaluator to score the answer and citations.
@@ -168,13 +201,53 @@ def judge_frames_report(
         "Faithfulness score: 4 all material claims grounded, 3 mostly grounded, 2 mixed, "
         "1 mostly unsupported, 0 fundamentally ungrounded. Include every generated claim ID once."
     )
-    result = _parse_json(
-        judge.complete(
-            scoring_prompt,
-            json.dumps(evaluation_payload, ensure_ascii=False),
-            temperature=0.0,
+    try:
+        result = _parse_json(
+            judge.complete(
+                scoring_prompt,
+                json.dumps(evaluation_payload, ensure_ascii=False),
+                temperature=0.0,
+            )
         )
-    )
+    except Exception as exc:  # noqa: BLE001 - preserve the answer span even when semantic judging fails.
+        expected_claim_ids = sorted(row["claim_id"] for row in claims)
+        failed_judgment = {
+            "answer_verdict": None,
+            "answer_reason": "",
+            "factual_correctness_score": None,
+            "faithfulness_score": None,
+            "faithfulness_reason": "",
+            "citation_claim_reviews": [],
+            "claims_expected_for_judgment": len(claims),
+            "claims_judged": 0,
+            "unjudged_claim_ids": expected_claim_ids,
+            "cited_claim_count": 0,
+            "supported_cited_claim_count": 0,
+            "citation_support_rate": None,
+            "judge_model": judge_model_id,
+            "judge_revision": judge_revision,
+            "judge_type": "independent_model_llm_judge",
+            "judge_status": "failed",
+            "judge_error": f"{type(exc).__name__}: {exc}",
+        }
+        return {
+            "predicted_answer": predicted_answer,
+            "production_report_answer_verbatim": raw_report_answer,
+            "answer_extraction_reason": str(
+                extraction_result.get("extraction_reason")
+                or "Extracted from the production report."
+            ),
+            "extraction_fallback_error": extraction_error,
+            "judgment": failed_judgment,
+            "extractor_model": judge_model_id,
+            "extractor_revision": judge_revision,
+            "extractor_type": extractor_type,
+            "judge_model": judge_model_id,
+            "judge_revision": judge_revision,
+            "judge_status": "failed",
+            "judge_error": failed_judgment["judge_error"],
+            "judge_type": "independent_model_llm_judge",
+        }
 
     verdict = result.get("answer_verdict")
     if verdict not in {"correct", "partial", "incorrect", "unanswerable", "ambiguous"}:
@@ -259,6 +332,7 @@ def judge_frames_report(
         "predicted_answer": predicted_answer,
         "production_report_answer_verbatim": raw_report_answer,
         "answer_extraction_reason": str(extraction_result.get("extraction_reason") or "Extracted as a verbatim substring of the production report answer."),
+        "extraction_fallback_error": extraction_error,
 
         "judgment": {
             "answer_verdict": verdict,
@@ -286,7 +360,7 @@ def judge_frames_report(
         },
         "extractor_model": judge_model_id,
         "extractor_revision": judge_revision,
-        "extractor_type": "independent_model_answer_extraction",
+        "extractor_type": extractor_type,
         "judge_model": judge_model_id,
         "judge_revision": judge_revision,
         "judge_status": "completed",
