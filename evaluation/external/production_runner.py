@@ -347,7 +347,7 @@ def score_frames_production_report(
 
 
 def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Aggregate the FRAMES sample while keeping gold metrics distinct from diagnostics."""
+    """Aggregate FRAMES results while separating dataset scores from system diagnostics."""
     if not rows:
         raise ValueError("No production FRAMES predictions were supplied.")
     completed = [row for row in rows if row.get("status") == "completed"]
@@ -365,6 +365,9 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
     def average_flat(section: str) -> dict[str, float | None]:
         return _average_metric(completed, section)
 
+    def average_nested(section: str, name: str) -> dict[str, float | None]:
+        return _average_metric(completed, (section, name))
+
     status_counts: Counter[str] = Counter()
     reasoning_counts: Counter[str] = Counter()
     for row in completed:
@@ -373,6 +376,38 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
             status_counts[str(status)] += int(count)
         for reasoning_type in row.get("reasoning_types") or []:
             reasoning_counts[str(reasoning_type)] += 1
+
+    categories = sorted(reasoning_counts)
+    category_metrics: dict[str, dict[str, Any]] = {}
+    for category in categories:
+        category_rows = [
+            row for row in completed if category in (row.get("reasoning_types") or [])
+        ]
+        semantic_rows = [
+            row for row in category_rows
+            if row.get("metrics", {}).get("independent_judge", {}).get("answer_verdict")
+            in {"correct", "partial", "incorrect", "unanswerable", "ambiguous"}
+        ]
+        exact = [
+            float(row["metrics"]["end_to_end_answer"]["exact_match"])
+            for row in category_rows
+            if isinstance(row.get("metrics", {}).get("end_to_end_answer", {}).get("exact_match"), (int, float))
+        ]
+        token_f1 = [
+            float(row["metrics"]["end_to_end_answer"]["token_f1"])
+            for row in category_rows
+            if isinstance(row.get("metrics", {}).get("end_to_end_answer", {}).get("token_f1"), (int, float))
+        ]
+        category_metrics[category] = {
+            "completed_question_count": len(category_rows),
+            "exact_match": _average(exact),
+            "token_f1": _average(token_f1),
+            "semantic_answer_accuracy": _average([
+                1.0 if row["metrics"]["independent_judge"]["answer_verdict"] == "correct" else 0.0
+                for row in semantic_rows
+            ]),
+            "semantic_judged_count": len(semantic_rows),
+        }
 
     report_reviews: dict[str, float | None] = {}
     for field in (
@@ -386,12 +421,19 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
         values = [
             float(row["metrics"]["report_review_diagnostics"][field])
             for row in completed
-            if isinstance(
-                row.get("metrics", {}).get("report_review_diagnostics", {}).get(field),
-                (int, float),
-            )
+            if isinstance(row.get("metrics", {}).get("report_review_diagnostics", {}).get(field), (int, float))
         ]
         report_reviews[field] = _average(values)
+
+    judge_verdicts = Counter(
+        str(row.get("metrics", {}).get("independent_judge", {}).get("answer_verdict"))
+        for row in completed
+        if row.get("metrics", {}).get("independent_judge", {}).get("answer_verdict")
+    )
+    judge_failure_count = sum(
+        1 for row in completed
+        if row.get("answer_extraction", {}).get("judge_status") == "failed"
+    )
 
     return {
         "dataset_id": "frames",
@@ -404,10 +446,45 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
         "end_to_end_answer_metrics": {
             "exact_match": average_field("exact_match"),
             "token_f1": average_field("token_f1"),
-            "answer_extractor": "same_model_answer_extraction",
-            "evaluator_independence": "not_independent_same_model_as_agent",
+            "semantic_answer_accuracy": _average([
+                1.0 if row["metrics"]["independent_judge"]["answer_verdict"] == "correct" else 0.0
+                for row in completed
+                if row.get("metrics", {}).get("independent_judge", {}).get("answer_verdict")
+                in {"correct", "partial", "incorrect", "unanswerable", "ambiguous"}
+            ]),
+            "partial_answer_rate": _average([
+                1.0 if row["metrics"]["independent_judge"]["answer_verdict"] == "partial" else 0.0
+                for row in completed
+                if row.get("metrics", {}).get("independent_judge", {}).get("answer_verdict")
+                in {"correct", "partial", "incorrect", "unanswerable", "ambiguous"}
+            ]),
+            "mean_factual_correctness_score_0_to_4": average_field(
+                "factual_correctness_score", "independent_judge"
+            ),
+            "mean_faithfulness_score_0_to_4": average_field(
+                "faithfulness_score", "independent_judge"
+            ),
+            "independent_judge_verdict_counts": dict(sorted(judge_verdicts.items())),
+            "judge_model": "Qwen/Qwen3-1.7B",
+            "judge_independence": "separate checkpoint from production Qwen3.5-4B agent",
+            "judge_failure_count": judge_failure_count,
+            "judge_caveat": (
+                "LLM-judged and model-assisted, not human ground truth. Exact Match and token F1 "
+                "remain deterministic dataset-reference metrics."
+            ),
         },
         "retrieval_metrics_vs_dataset_relevant_articles": average_flat("retrieval"),
+        "retrieval_metrics_at_k": {
+            name: average_nested("retrieval_by_k", name)
+            for name in (
+                "final_selected_at_5",
+                "final_selected_at_10",
+                "ranked_evidence_at_5",
+                "ranked_evidence_at_10",
+                "all_search_results_at_5",
+                "all_search_results_at_10",
+            )
+        },
         "planning_diagnostics_not_gold_scored": {
             "mean_planned_facet_count": _average([
                 float(row["metrics"]["planning_diagnostics"]["planned_facet_count"])
@@ -427,33 +504,22 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
         },
         "claim_verification_diagnostics_not_gold_scored": {
             "aggregate_status_counts": dict(sorted(status_counts.items())),
-            "mean_verification_coverage_rate": _average([
-                float(row["metrics"]["claim_verification_diagnostics"]["verification_coverage_rate"])
-                for row in completed
-                if isinstance(row.get("metrics", {}).get("claim_verification_diagnostics", {}).get("verification_coverage_rate"), (int, float))
-            ]),
-            "mean_evidence_span_source_id_validity": _average([
-                float(row["metrics"]["claim_verification_diagnostics"]["evidence_span_source_id_validity"])
-                for row in completed
-                if isinstance(row.get("metrics", {}).get("claim_verification_diagnostics", {}).get("evidence_span_source_id_validity"), (int, float))
-            ]),
-            "mean_exact_quote_match_rate_against_report_excerpts": _average([
-                float(row["metrics"]["claim_verification_diagnostics"]["exact_quote_match_rate_against_report_excerpts"])
-                for row in completed
-                if isinstance(row.get("metrics", {}).get("claim_verification_diagnostics", {}).get("exact_quote_match_rate_against_report_excerpts"), (int, float))
-            ]),
+            "mean_verification_coverage_rate": average_field("verification_coverage_rate", "claim_verification_diagnostics"),
+            "mean_evidence_span_source_id_validity": average_field("evidence_span_source_id_validity", "claim_verification_diagnostics"),
+            "mean_exact_quote_match_rate_against_report_excerpts": average_field("exact_quote_match_rate_against_report_excerpts", "claim_verification_diagnostics"),
+        },
+        "independent_citation_faithfulness_judgment": {
+            "mean_claim_to_evidence_support_rate": average_field("claim_to_evidence_support_rate", "independent_judge"),
+            "mean_unsupported_claim_rate": average_field("unsupported_claim_rate", "independent_judge"),
+            "mean_citation_support_rate": average_field("citation_support_rate", "independent_judge"),
+            "judge_model": "Qwen/Qwen3-1.7B",
+            "caveat": "Automated evidence assessment; manually review a stratified sample.",
         },
         "citation_integrity_diagnostics": {
-            "citation_id_precision": _average([
-                float(row["metrics"]["citation_integrity"]["citation_id_precision"])
-                for row in completed
-                if isinstance(row.get("metrics", {}).get("citation_integrity", {}).get("citation_id_precision"), (int, float))
-            ]),
-            "mean_invalid_citation_reference_count": _average([
-                float(row["metrics"]["citation_integrity"]["invalid_citation_reference_count"])
-                for row in completed
-                if isinstance(row.get("metrics", {}).get("citation_integrity", {}).get("invalid_citation_reference_count"), (int, float))
-            ]),
+            "citation_id_precision": average_field("citation_id_precision", "citation_integrity"),
+            "mean_invalid_citation_reference_count": average_field("invalid_citation_reference_count", "citation_integrity"),
+            "mean_claim_citation_completeness": average_field("claim_citation_completeness", "citation_integrity"),
+            "mean_claim_citations_all_valid_rate": average_field("claim_citations_all_valid_rate", "citation_integrity"),
         },
         "constraint_diagnostics_not_gold_scored": {
             "tasks_with_extracted_constraints": sum(
@@ -467,4 +533,16 @@ def summarize_production_frames_run(rows: list[dict[str, Any]]) -> dict[str, Any
         },
         "report_self_review_scores_not_independent": report_reviews,
         "reasoning_type_counts": dict(sorted(reasoning_counts.items())),
+        "reasoning_category_answer_metrics": category_metrics,
+        "search_diagnostics": {
+            "mean_search_started_count": _average([
+                float(row["metrics"]["search_diagnostics"]["search_started_count"])
+                for row in completed
+                if isinstance(row.get("metrics", {}).get("search_diagnostics", {}).get("search_started_count"), (int, float))
+            ]),
+            "total_search_warning_count": sum(
+                int(row.get("metrics", {}).get("search_diagnostics", {}).get("search_warning_count", 0))
+                for row in completed
+            ),
+        },
     }
