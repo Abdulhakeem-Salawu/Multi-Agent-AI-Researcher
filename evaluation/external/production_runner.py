@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from .models import ExternalBenchmarkItem
 from .scoring import score_frames_answer, score_frames_retrieval
@@ -60,6 +61,25 @@ def _average_metric(rows: list[dict[str, Any]], *path: str) -> dict[str, float |
     return {name: _average(items) for name, items in sorted(values.items())}
 
 
+
+def _canonical_article_url(value: str) -> str:
+    """Canonicalize exact Wikipedia article URLs without fuzzy title matching."""
+    parsed = urlsplit(value.strip())
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host.startswith("m.") and host.endswith(".wikipedia.org"):
+        host = host[2:]
+    path = unquote(parsed.path or "")
+    if host.endswith(".wikipedia.org") and path.startswith("/wiki/"):
+        article = " ".join(path[len("/wiki/"):].replace("_", " ").strip("/").casefold().split())
+        return f"wikipedia:{host}:{article}"
+    # Preserve non-Wikipedia URLs as strict host/path identifiers; they do not
+    # receive a positive hit against a Wikipedia-only FRAMES gold set.
+    normalized_path = "/".join(part for part in path.split("/") if part)
+    return f"url:{host}:{normalized_path.casefold()}"
+
+
 def score_frames_production_report(
     item: ExternalBenchmarkItem,
     execution: dict[str, Any],
@@ -89,10 +109,12 @@ def score_frames_production_report(
         if predicted_answer.strip() and extraction.get("extractor_type") == "independent_model_answer_extraction"
         else {"exact_match": None, "token_f1": None}
     )
-    retrieval_metrics = score_frames_retrieval(item, source_urls, k=k)
     from evaluation.metrics import retrieval_metrics as _retrieval_metrics
 
     relevant_urls = (item.annotations or {}).get("relevant_article_urls", [])
+    canonical_relevant_urls = [_canonical_article_url(value) for value in relevant_urls]
+    canonical_source_urls = [_canonical_article_url(value) for value in source_urls]
+    retrieval_metrics = _retrieval_metrics(canonical_source_urls, canonical_relevant_urls, k=k)
     raw_search_urls: list[str] = []
     search_started = 0
     search_warnings = 0
@@ -124,15 +146,23 @@ def score_frames_production_report(
     raw_search_urls = unique_urls(raw_search_urls)
     evidence_ranked_urls = unique_urls(evidence_ranked_urls)
     retrieval_by_k = {
-        f"final_selected_at_{cutoff}": _retrieval_metrics(source_urls, relevant_urls, k=cutoff)
+        f"final_selected_at_{cutoff}": _retrieval_metrics(canonical_source_urls, canonical_relevant_urls, k=cutoff)
         for cutoff in (5, 10)
     }
     retrieval_by_k.update({
-        f"all_search_results_at_{cutoff}": _retrieval_metrics(raw_search_urls, relevant_urls, k=cutoff)
+        f"all_search_results_at_{cutoff}": _retrieval_metrics(
+            [_canonical_article_url(value) for value in raw_search_urls],
+            canonical_relevant_urls,
+            k=cutoff,
+        )
         for cutoff in (5, 10)
     })
     retrieval_by_k.update({
-        f"ranked_evidence_at_{cutoff}": _retrieval_metrics(evidence_ranked_urls, relevant_urls, k=cutoff)
+        f"ranked_evidence_at_{cutoff}": _retrieval_metrics(
+            [_canonical_article_url(value) for value in evidence_ranked_urls],
+            canonical_relevant_urls,
+            k=cutoff,
+        )
         for cutoff in (5, 10)
     })
     for key, metric_row in retrieval_by_k.items():
@@ -208,7 +238,9 @@ def score_frames_production_report(
             if claim_citation_count else None
         ),
         "source_count": len(sources),
-        "reference_article_source_count": sum(1 for url in source_urls if url in relevant_urls),
+        "reference_article_source_count": sum(
+            1 for url in canonical_source_urls if url in set(canonical_relevant_urls)
+        ),
         "interpretation": (
             "Citation-ID integrity and claim citation coverage are structural checks. They do not establish "
             "that the cited source semantically supports the claim."
@@ -311,9 +343,17 @@ def score_frames_production_report(
     judge_claims = [row for row in citation_judgments if isinstance(row, dict)]
     judged_supported = sum(1 for row in judge_claims if row.get("verdict") == "supported")
     judged_unsupported = sum(
-        1 for row in judge_claims if row.get("verdict") in {"contradicted", "insufficient_evidence"}
+        1 for row in judge_claims
+        if row.get("verdict") in {"contradicted", "insufficient_evidence", "uncited"}
     )
+    expected_judge_claims = int(judge_metrics.get("claims_expected_for_judgment", len(candidate_claims)))
     judge_faithfulness = {
+        "claim_judgment_coverage_rate": (
+            round(len(judge_claims) / expected_judge_claims, 6)
+            if expected_judge_claims else None
+        ),
+        "claims_expected_for_judgment": expected_judge_claims,
+        "unjudged_claim_ids": judge_metrics.get("unjudged_claim_ids", []),
         "claim_count_judged": len(judge_claims),
         "supported_claim_count": judged_supported,
         "unsupported_or_unverified_claim_count": judged_unsupported,
