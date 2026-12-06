@@ -366,8 +366,9 @@ def score_frames_production_report(
         "factual_correctness_score": judge_metrics.get("factual_correctness_score"),
         "faithfulness_score": judge_metrics.get("faithfulness_score"),
         "answer_verdict": judge_metrics.get("answer_verdict"),
-        "judge_model": extraction.get("extractor_model"),
+        "judge_model": extraction.get("judge_model"),
         "judge_type": extraction.get("judge_type"),
+        "answer_extraction_method": extraction.get("extractor_type", "verbatim_production_report_answer"),
         "interpretation": (
             "Independent LLM-judge assessment, not human-adjudicated ground truth. "
             "Review sampled judgments manually before treating as definitive."
