@@ -84,33 +84,22 @@ def judge_frames_report(
             "agent_lexical_status": claim.get("status"),
         })
 
-    # Stage 1: gold-blind extraction. The reference answer is not in this payload.
-    extraction_payload = {
-        "question": item.question,
-        "generated_report": str(report.get("answer") or "")[:18000],
-    }
-    extraction_prompt = (
-        "Extract the direct answer from this completed report. Return JSON only with "
-        "predicted_answer (string) and reason (string). Use only information explicitly present "
-        "in the report. Do not solve the question using outside knowledge, add missing facts or "
-        "invent qualifiers. Return an empty string if the report does not state an answer."
-    )
-    extraction_result = _parse_json(
-        judge.complete(
-            extraction_prompt,
-            json.dumps(extraction_payload, ensure_ascii=False),
-            temperature=0.0,
+    # Stage 1: freeze the production agent's final answer without exposing gold labels.
+    # Use the structured report.answer field verbatim rather than asking the judge model
+    # to regenerate it. This prevents the evaluator from silently omitting or rewriting
+    # the answer that it is supposed to assess.
+    raw_predicted_answer = report.get("answer")
+    if not isinstance(raw_predicted_answer, str) or not raw_predicted_answer.strip():
+        raise ValueError(
+            "The production report has an empty answer field; this question cannot receive an answer score."
         )
-    )
-    predicted_answer = extraction_result.get("predicted_answer")
-    if not isinstance(predicted_answer, str):
-        raise TypeError("Independent answer extractor predicted_answer must be a string.")
+    predicted_answer = raw_predicted_answer.strip()
 
     # Stage 2: the gold answer is supplied only after the extracted answer is frozen.
     evaluation_payload = {
         "question": item.question,
         "reference_answer": item.reference_answer,
-        "predicted_answer_extracted_without_gold": predicted_answer,
+        "production_report_answer_verbatim": predicted_answer,
         "generated_report": str(report.get("answer") or "")[:18000],
         "generated_claims": claims[:30],
         "sources_and_retrieved_excerpts": sources[:12],
@@ -126,8 +115,9 @@ def judge_frames_report(
         ],
     }
     scoring_prompt = (
-        "You are an independent evaluator of a completed research report. The report and extracted "
-        "answer were produced before you saw the reference answer. Do not change predicted_answer_extracted_without_gold. "
+        "You are an independent evaluator of a completed research report. The production report answer "
+        "was copied verbatim from report.answer before you saw the reference answer. Do not change "
+        "production_report_answer_verbatim. "
         "Compare it with the reference answer, accepting equivalent wording but preserving material "
         "qualifiers, dates, names and units. Do not solve the question from outside knowledge. "
         "Also assess every report claim using only the supplied retrieved-source excerpts. Do not "
@@ -258,8 +248,9 @@ def judge_frames_report(
                 "ground truth and may make evaluator errors."
             ),
         },
-        "extractor_model": judge_model_id,
-        "extractor_revision": judge_revision,
+        "extractor_model": None,
+        "extractor_revision": None,
+        "extractor_type": "verbatim_production_report_answer",
         "extractor_type": "independent_model_answer_extraction",
         "judge_type": "independent_model_llm_judge",
     }
