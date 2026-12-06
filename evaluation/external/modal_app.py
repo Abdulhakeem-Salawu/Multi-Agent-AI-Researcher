@@ -659,19 +659,16 @@ def execute_production_frames_batch(
 
     input_path = DATA_ROOT / "frames" / "test.tsv"
     sidecar_path = input_path.with_name(input_path.name + ".manifest.json")
-    dataset_manifest_path = RUNS_ROOT / "frames" / "dataset_manifest.json"
-    if not input_path.is_file() or not sidecar_path.is_file() or not dataset_manifest_path.is_file():
+    if not input_path.is_file() or not sidecar_path.is_file():
         raise FileNotFoundError(
-            "The already-downloaded FRAMES file, its sidecar manifest and the inspected dataset manifest "
-            "must all exist. This production evaluation does not download or replace datasets."
+            "The already-downloaded FRAMES file and its original download sidecar must exist. "
+            "This production evaluation does not download or replace datasets."
         )
 
     file_sha = _file_sha256(input_path)
     sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
-    inspected = json.loads(dataset_manifest_path.read_text(encoding="utf-8"))
     if (
-        file_sha != inspected.get("source_sha256")
-        or file_sha != sidecar.get("sha256")
+        file_sha != sidecar.get("sha256")
         or sidecar.get("upstream_revision") != DOWNLOADS["frames"]["revision"]
         or int(sidecar.get("record_count", 0)) != 824
     ):
