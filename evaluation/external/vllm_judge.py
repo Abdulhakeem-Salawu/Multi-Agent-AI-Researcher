@@ -130,6 +130,10 @@ class Qwen35VllmJudge:
         except httpx.HTTPError:
             return False
 
+    def is_healthy(self) -> bool:
+        """Report whether this judge's local vLLM server is still responding."""
+        return self._is_healthy()
+
     def _log_tail(self, max_lines: int = 80) -> str:
         try:
             return "\n".join(self.log_path.read_text(encoding="utf-8").splitlines()[-max_lines:])
