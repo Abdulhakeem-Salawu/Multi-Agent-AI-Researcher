@@ -649,9 +649,10 @@ def execute_production_frames_batch(
     run_tag: str = "pilot-0000",
     source_commit: str = "",
     seed: int = 42,
+    sample_mode: str = "contiguous",
     retrieval_k: int = 10,
 ) -> dict[str, Any]:
-    """Run a contiguous FRAMES batch on the deployed production Modal class."""
+    """Run a reproducible FRAMES batch on the deployed production Modal class."""
     if limit < 1 or offset < 0 or offset + limit > 824:
         raise ValueError("Require 1 <= limit, offset >= 0 and offset + limit <= 824.")
     selected_tag = safe_run_tag(run_tag)
@@ -755,6 +756,7 @@ def execute_production_frames_batch(
         limit=limit,
         offset=offset,
         seed=seed,
+        sample_mode=sample_mode,
         k=retrieval_k,
         agent_model_id=agent_model_id,
         agent_model_revision=agent_revision_at_evaluation,
@@ -798,6 +800,7 @@ def run_production_frames_batch(
     run_tag: str = "pilot-0000",
     source_commit: str = "",
     seed: int = 42,
+    sample_mode: str = "contiguous",
     retrieval_k: int = 10,
 ) -> None:
     """Invoke the separate evaluation runner; the deployed production app is never redeployed."""
@@ -807,6 +810,7 @@ def run_production_frames_batch(
         run_tag=run_tag,
         source_commit=source_commit,
         seed=seed,
+        sample_mode=sample_mode,
         retrieval_k=retrieval_k,
     )
     print(json.dumps(result, indent=2, ensure_ascii=False), flush=True)
