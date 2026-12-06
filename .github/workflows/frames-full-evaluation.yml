@@ -80,7 +80,7 @@ jobs:
   repeatability:
     name: Repeat a deterministic 50-question subset
     needs: primary
-    if: needs.primary.result == 'success'
+    if: always() && needs.primary.result != 'cancelled' && needs.primary.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
