@@ -10,6 +10,7 @@ on:
       - evaluation/external/production_runner.py
       - evaluation/external/production_judge.py
       - evaluation/external/modal_app.py
+      - evaluation/external/final_report.py
   workflow_dispatch:
 
 permissions:
