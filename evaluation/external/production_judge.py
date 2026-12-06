@@ -167,8 +167,15 @@ def judge_frames_report(
         if not isinstance(evidence_quote, str):
             raise TypeError(f"Independent evaluator evidence_quote must be text for {claim_id}.")
         reason = str(review.get("reason") or "")
+        allowed_cited_ids = {
+            str(value)
+            for value in expected_claims[claim_id].get("cited_source_ids", [])
+        }
+        valid_cited_ids = [
+            source_id for source_id in cited_ids
+            if source_id in excerpt_by_source and source_id in allowed_cited_ids
+        ]
         if review_verdict == "supported":
-            valid_cited_ids = [source_id for source_id in cited_ids if source_id in excerpt_by_source]
             normalized_quote = _normalise_excerpt(evidence_quote)
             exact_quote_found = bool(normalized_quote) and any(
                 normalized_quote in _normalise_excerpt(excerpt_by_source[source_id])
@@ -177,8 +184,9 @@ def judge_frames_report(
             if not valid_cited_ids or not exact_quote_found:
                 review_verdict = "insufficient_evidence"
                 reason = (
-                    reason + " Independent validation downgraded support because no exact quote "
-                    "from a cited retrieved-source excerpt could be verified."
+                    reason + " Independent validation downgraded support because the cited source "
+                    "was not an original claim citation or no exact quote from that cited retrieved-source "
+                    "excerpt could be verified."
                 ).strip()
         cleaned_reviews.append({
             "claim_id": claim_id,
