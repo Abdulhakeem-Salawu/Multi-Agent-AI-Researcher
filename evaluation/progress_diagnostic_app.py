@@ -1,18 +1,31 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import modal
 
 PROGRESS_STORE_NAME = "multi-agent-ai-research-progress"
+VOLUME_NAME = "multi-agent-ai-research-benchmarks"
+VOLUME_ROOT = Path("/mnt/research-benchmarks")
 app = modal.App("multi-agent-ai-research-progress-diagnostic-lite")
 image = modal.Image.debian_slim(python_version="3.11").pip_install("modal>=1.6.4,<2.0.0")
 
 
-@app.function(image=image, timeout=120, cpu=1, memory=2048)
+benchmark_volume = modal.Volume.from_name(VOLUME_NAME)
+
+
+@app.function(
+    image=image,
+    timeout=120,
+    cpu=1,
+    memory=2048,
+    volumes={str(VOLUME_ROOT): benchmark_volume},
+)
 def inspect_progress() -> dict[str, Any]:
     store = modal.Dict.from_name(PROGRESS_STORE_NAME)
+    benchmark_volume.reload()
     rows = []
     for key, value in store.items():
         request_id = str(key)
@@ -36,9 +49,35 @@ def inspect_progress() -> dict[str, Any]:
             ],
             "timings": value.get("timings") or {},
         })
+    pilot_dirs = []
+    frames_runs = VOLUME_ROOT / "runs" / "frames"
+    if frames_runs.is_dir():
+        for run_dir in sorted(frames_runs.iterdir()):
+            if not run_dir.is_dir():
+                continue
+            files = {}
+            for name in (
+                "run_manifest.json",
+                "dataset_manifest.json",
+                "predictions.jsonl",
+                "summary.json",
+            ):
+                path = run_dir / name
+                if path.is_file():
+                    files[name] = {
+                        "size_bytes": path.stat().st_size,
+                        "line_count": sum(1 for _ in path.open("r", encoding="utf-8"))
+                        if name.endswith(".jsonl") else None,
+                    }
+            if run_dir.name.startswith(("pilot-", "primary-", "repeat-")):
+                pilot_dirs.append({
+                    "run_tag": run_dir.name,
+                    "files": files,
+                })
     return {
         "matching_request_count": len(rows),
         "requests": sorted(rows, key=lambda row: row["updated_at"] or ""),
+        "benchmark_run_directories": pilot_dirs,
     }
 
 
