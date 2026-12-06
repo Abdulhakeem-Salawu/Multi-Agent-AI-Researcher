@@ -604,6 +604,54 @@ def _event_counts(progress: dict[str, Any]) -> dict[str, int]:
     return dict(sorted(counts.items()))
 
 
+def _component_phase_timings(events: list[dict[str, Any]]) -> dict[str, float | None]:
+    """Derive coarse phase wall-time windows from timestamped user-facing events."""
+    by_type: dict[str, list[datetime]] = {}
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        event_type = str(event.get("type") or "")
+        created_at = event.get("created_at")
+        if not event_type or not created_at:
+            continue
+        try:
+            timestamp = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        by_type.setdefault(event_type, []).append(timestamp)
+
+    def first(name: str) -> datetime | None:
+        values = by_type.get(name) or []
+        return min(values) if values else None
+
+    def last(name: str) -> datetime | None:
+        values = by_type.get(name) or []
+        return max(values) if values else None
+
+    def elapsed(start: datetime | None, end: datetime | None) -> float | None:
+        if start is None or end is None:
+            return None
+        return round(max(0.0, (end - start).total_seconds()), 3)
+
+    return {
+        "worker_start_to_research_brief": elapsed(first("worker_started"), first("research_brief")),
+        "research_brief_to_first_search": elapsed(first("research_brief"), first("search_started")),
+        "search_activity_window": elapsed(first("search_started"), last("sources_found")),
+        "first_evidence_ranking_to_draft": elapsed(first("evidence_ranked"), first("interim_findings")),
+        "claim_extraction_to_last_verification": elapsed(first("claims_extracted"), last("claim_verified")),
+        "report_review_to_report_ready": elapsed(first("report_review"), first("report_ready")),
+        "worker_total_from_progress_events": elapsed(first("worker_started"), last("worker_completed")),
+    }
+
+
+def _event_status_counts(events: list[dict[str, Any]]) -> dict[str, int]:
+    counts: Counter[str] = Counter()
+    for event in events:
+        if isinstance(event, dict) and event.get("type") == "claim_verified":
+            counts[str(event.get("status") or "unknown")] += 1
+    return dict(sorted(counts.items()))
+
+
 def _worker_execution_seconds(progress: dict[str, Any]) -> float | None:
     events = [
         event for event in (progress.get("events") or [])
@@ -828,7 +876,9 @@ def run_production_frames_experiment(
                     "queue_to_worker_seconds": timings.get("queue_to_worker_seconds"),
                     "worker_execution_seconds": _worker_execution_seconds(progress),
                     "worker_phase_timings_seconds": timings,
-                    "progress_event_counts": _event_counts(progress),
+                    "component_phase_timings_seconds": _component_phase_timings(events),
+                    "component_execution_event_counts": _event_counts(progress),
+                    "claim_verification_event_status_counts": _event_status_counts(events),
                     "agent_token_usage": None,
                     "agent_token_usage_status": (
                         "unavailable: deployed adapter discards vLLM usage fields; the production worker "
@@ -916,6 +966,57 @@ def run_production_frames_experiment(
             "End-to-end wall time and worker queue/phase timings are captured. Per-search, per-retrieval, "
             "per-LLM timing and token usage are not exposed through the current production worker API/progress payload."
         ),
+    }
+    phase_names = (
+        "worker_start_to_research_brief",
+        "research_brief_to_first_search",
+        "search_activity_window",
+        "first_evidence_ranking_to_draft",
+        "claim_extraction_to_last_verification",
+        "report_review_to_report_ready",
+        "worker_total_from_progress_events",
+    )
+    def distribution(values: list[float]) -> dict[str, float | int | None]:
+        ordered = sorted(values)
+        if not ordered:
+            return {"mean": None, "median": None, "p95": None, "count": 0}
+        def quantile(q: float) -> float:
+            position = (len(ordered) - 1) * q
+            lower = int(position)
+            upper = min(lower + 1, len(ordered) - 1)
+            fraction = position - lower
+            return round(ordered[lower] * (1 - fraction) + ordered[upper] * fraction, 3)
+        return {
+            "mean": round(sum(ordered) / len(ordered), 3),
+            "median": quantile(0.50),
+            "p95": quantile(0.95),
+            "count": len(ordered),
+        }
+    summary["component_phase_timing_distributions_seconds"] = {
+        phase: distribution([
+            float(row["metrics"]["operational_diagnostics"]["component_phase_timings_seconds"][phase])
+            for row in all_rows
+            if row.get("status") == "completed"
+            and isinstance(
+                row.get("metrics", {}).get("operational_diagnostics", {})
+                .get("component_phase_timings_seconds", {}).get(phase),
+                (int, float),
+            )
+        ])
+        for phase in phase_names
+    }
+    summary["claim_verification_event_status_counts"] = {
+        status: sum(
+            int(row.get("metrics", {}).get("operational_diagnostics", {})
+                .get("claim_verification_event_status_counts", {}).get(status, 0))
+            for row in all_rows if row.get("status") == "completed"
+        )
+        for status in sorted({
+            key
+            for row in all_rows if row.get("status") == "completed"
+            for key in row.get("metrics", {}).get("operational_diagnostics", {})
+                .get("claim_verification_event_status_counts", {})
+        })
     }
     summary["component_execution_event_counts"] = {
         name: sum(
