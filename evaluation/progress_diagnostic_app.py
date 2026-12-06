@@ -99,6 +99,8 @@ def inspect_progress() -> dict[str, Any]:
                 pilot_dirs.append({
                     "run_tag": run_dir.name,
                     "manifest_status": run_manifest.get("status"),
+                    "manifest_started_at": run_manifest.get("started_at"),
+                    "manifest_finished_at": run_manifest.get("finished_at"),
                     "manifest_completed_count": run_manifest.get("completed_count"),
                     "manifest_failed_count": run_manifest.get("failed_count"),
                     "predictions": prediction_rows,
