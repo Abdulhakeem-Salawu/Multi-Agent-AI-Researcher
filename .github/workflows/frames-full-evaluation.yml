@@ -1,6 +1,11 @@
 name: FRAMES full production evaluation
 
 on:
+  push:
+    branches:
+      - evaluation/production-frames-baseline
+    paths:
+      - .github/workflows/frames-full-evaluation.yml
   workflow_dispatch:
 
 permissions:
