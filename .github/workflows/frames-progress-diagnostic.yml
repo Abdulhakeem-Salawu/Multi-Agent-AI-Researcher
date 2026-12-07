@@ -1,4 +1,4 @@
-# Capture a fourth read of the Modal progress store during the bounded pilot.
+# Inspect progress during the seeded 20-question FRAMES development run 47738054856.
 name: Inspect live Modal evaluation progress
 
 on:
