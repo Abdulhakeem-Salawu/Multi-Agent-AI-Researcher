@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
@@ -11,7 +12,7 @@ from typing import Any
 
 import httpx
 import modal
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 
 APP_NAME = "langchain-academy-evals-qwen"
@@ -30,13 +31,13 @@ cache_volume = modal.Volume.from_name(CACHE_VOLUME_NAME, create_if_missing=True)
 
 runtime_values = {
     key: os.environ[key]
-    for key in ("HF_TOKEN", "COURSE_QWEN_MODEL_ID", "COURSE_QWEN_MODEL_REVISION")
+    for key in ("HF_TOKEN", "COURSE_QWEN_MODEL_ID", "COURSE_QWEN_MODEL_REVISION", "COURSE_QWEN_API_KEY")
     if os.getenv(key)
 }
 runtime_secret = modal.Secret.from_dict(runtime_values)
 
 image = (
-    modal.Image.from_registry("vllm/vllm-openai:nightly-c314ea5e6cf09bdc389a86412c08f918126a1fa3", add_python="3.11")
+    modal.Image.from_registry("vllm/vllm-openai:v0.32.0", add_python="3.11")
     .entrypoint([])
     .env({
         "HF_HOME": "/root/.cache/huggingface",
@@ -99,8 +100,8 @@ def _start_vllm() -> str:
             "--default-chat-template-kwargs", json.dumps({"enable_thinking": False}),
             "--enable-prefix-caching",
             "--speculative-config", json.dumps({
-                "method": "qwen3_next_mtp",
-                "num_speculative_tokens": 2,
+                "method": "mtp",
+                "num_speculative_tokens": 1,
             }),
             "--enable-auto-tool-choice",
             "--tool-call-parser", "qwen3_coder",
@@ -200,12 +201,18 @@ class CourseQwenWorker:
 
 
 @app.function(image=image, timeout=900, max_containers=3, secrets=[runtime_secret])
-@modal.asgi_app(requires_proxy_auth=True)
+@modal.asgi_app()
 def openai_api():
     api = FastAPI(
         title="LangChain Academy Qwen OpenAI-Compatible API",
         version="1.0.0",
     )
+
+    def verify_api_key(authorization: str = Header(default="")) -> None:
+        expected = os.getenv("COURSE_QWEN_API_KEY", "")
+        supplied = authorization.removeprefix("Bearer ").strip()
+        if not expected or not hmac.compare_digest(supplied, expected):
+            raise HTTPException(status_code=401, detail="Invalid or missing API key.")
 
     @api.get("/health")
     def health():
@@ -216,7 +223,7 @@ def openai_api():
             "vision": True,
         }
 
-    @api.get("/v1/models")
+    @api.get("/v1/models", dependencies=[Depends(verify_api_key)])
     def models():
         return {
             "object": "list",
@@ -227,7 +234,7 @@ def openai_api():
             }],
         }
 
-    @api.post("/v1/chat/completions")
+    @api.post("/v1/chat/completions", dependencies=[Depends(verify_api_key)])
     def chat_completions(payload: dict[str, Any]):
         if payload.get("stream"):
             raise HTTPException(
