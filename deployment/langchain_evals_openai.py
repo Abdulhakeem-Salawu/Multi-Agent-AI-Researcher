@@ -95,7 +95,6 @@ def _start_vllm() -> str:
             "--max-model-len", os.getenv("COURSE_QWEN_MAX_MODEL_LEN", "32768"),
             "--max-num-seqs", os.getenv("COURSE_QWEN_MAX_NUM_SEQS", "8"),
             "--gpu-memory-utilization", "0.88",
-            "--language-model-only",
             "--reasoning-parser", "qwen3",
             "--default-chat-template-kwargs", json.dumps({"enable_thinking": False}),
             "--enable-prefix-caching",
@@ -196,7 +195,7 @@ class CourseQwenWorker:
             "engine": "vLLM 0.32.0",
             "gpu": "L4",
             "tool_parser": "qwen3_xml",
-            "vision": "disabled",
+            "vision": "enabled",
         }
 
 
@@ -214,7 +213,7 @@ def openai_api():
             "status": "ok",
             "model": MODEL_ALIAS,
             "provider_model": MODEL_ID,
-            "vision": False,
+            "vision": True,
         }
 
     @api.get("/v1/models")
@@ -294,10 +293,35 @@ def smoke_test_course_api():
             "The course travel agent must not be considered ready until this passes."
         )
 
+    # Verify that the checkpoint is loaded with its multimodal pathway enabled.
+    # This uses the public sample image from the model card; the course notebook
+    # later sends its own screenshot through the same OpenAI-compatible route.
+    vision_result = worker.chat_completion.remote({
+        "model": MODEL_ALIAS,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": "https://cdn.britannica.com/61/93061-050-99147DCE/Statue-of-Liberty-Island-New-York-Bay.jpg"
+                    },
+                },
+                {"type": "text", "text": "Describe the main subject in five words or fewer."},
+            ],
+        }],
+        "temperature": 0,
+        "max_tokens": 48,
+    })
+    vision_text = vision_result["choices"][0]["message"].get("content") or ""
+    if not vision_text.strip():
+        raise RuntimeError("Multimodal image smoke test returned an empty completion.")
+
     status = worker.model_status.remote()
     print(json.dumps({
         "basic_generation": "passed",
         "tool_call": "passed",
+        "multimodal_image": "passed",
         "model": status["model"],
         "revision": status["revision"],
         "gpu": status["gpu"],
