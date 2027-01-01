@@ -20,7 +20,7 @@ MODEL_REVISION = os.getenv("COURSE_QWEN_MODEL_REVISION", "main")
 MODEL_ALIAS = "gpt-5.5"
 VLLM_URL = "http://127.0.0.1:8000"
 LOG_PATH = Path("/tmp/course-qwen-vllm.log")
-CACHE_VOLUME_NAME = "multi-agent-ai-research-qwen-cache"
+CACHE_VOLUME_NAME = "langchain-academy-evals-qwen-cache"
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -103,7 +103,7 @@ def _start_vllm() -> str:
                 "num_speculative_tokens": 1,
             }),
             "--enable-auto-tool-choice",
-            "--tool-call-parser", "qwen3_xml",
+            "--tool-call-parser", "qwen3_coder",
         ]
 
         _vllm_log = LOG_PATH.open("w", encoding="utf-8")
@@ -194,7 +194,7 @@ class CourseQwenWorker:
             "revision": self.model_revision,
             "engine": "vLLM 0.32.0",
             "gpu": "L4",
-            "tool_parser": "qwen3_xml",
+            "tool_parser": "qwen3_coder",
             "vision": "enabled",
         }
 
