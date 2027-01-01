@@ -36,7 +36,7 @@ runtime_values = {
 runtime_secret = modal.Secret.from_dict(runtime_values)
 
 image = (
-    modal.Image.from_registry("vllm/vllm-openai:v0.32.0", add_python="3.11")
+    modal.Image.from_registry("vllm/vllm-openai:nightly-c314ea5e6cf09bdc389a86412c08f918126a1fa3", add_python="3.11")
     .entrypoint([])
     .env({
         "HF_HOME": "/root/.cache/huggingface",
@@ -99,8 +99,8 @@ def _start_vllm() -> str:
             "--default-chat-template-kwargs", json.dumps({"enable_thinking": False}),
             "--enable-prefix-caching",
             "--speculative-config", json.dumps({
-                "method": "mtp",
-                "num_speculative_tokens": 1,
+                "method": "qwen3_next_mtp",
+                "num_speculative_tokens": 2,
             }),
             "--enable-auto-tool-choice",
             "--tool-call-parser", "qwen3_coder",
