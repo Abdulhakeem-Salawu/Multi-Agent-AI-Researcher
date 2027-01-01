@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hmac
 import json
 import logging
 import os
@@ -12,7 +11,7 @@ from typing import Any
 
 import httpx
 import modal
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 
 APP_NAME = "langchain-academy-evals-qwen"
@@ -31,7 +30,7 @@ cache_volume = modal.Volume.from_name(CACHE_VOLUME_NAME, create_if_missing=True)
 
 runtime_values = {
     key: os.environ[key]
-    for key in ("HF_TOKEN", "COURSE_QWEN_MODEL_ID", "COURSE_QWEN_MODEL_REVISION", "COURSE_QWEN_API_KEY")
+    for key in ("HF_TOKEN", "COURSE_QWEN_MODEL_ID", "COURSE_QWEN_MODEL_REVISION")
     if os.getenv(key)
 }
 runtime_secret = modal.Secret.from_dict(runtime_values)
@@ -201,18 +200,12 @@ class CourseQwenWorker:
 
 
 @app.function(image=image, timeout=900, max_containers=3, secrets=[runtime_secret])
-@modal.asgi_app()
+@modal.asgi_app(requires_proxy_auth=True)
 def openai_api():
     api = FastAPI(
         title="LangChain Academy Qwen OpenAI-Compatible API",
         version="1.0.0",
     )
-
-    def verify_api_key(authorization: str = Header(default="")) -> None:
-        expected = os.getenv("COURSE_QWEN_API_KEY", "")
-        supplied = authorization.removeprefix("Bearer ").strip()
-        if not expected or not hmac.compare_digest(supplied, expected):
-            raise HTTPException(status_code=401, detail="Invalid or missing API key.")
 
     @api.get("/health")
     def health():
@@ -223,7 +216,7 @@ def openai_api():
             "vision": True,
         }
 
-    @api.get("/v1/models", dependencies=[Depends(verify_api_key)])
+    @api.get("/v1/models")
     def models():
         return {
             "object": "list",
@@ -234,7 +227,7 @@ def openai_api():
             }],
         }
 
-    @api.post("/v1/chat/completions", dependencies=[Depends(verify_api_key)])
+    @api.post("/v1/chat/completions")
     def chat_completions(payload: dict[str, Any]):
         if payload.get("stream"):
             raise HTTPException(
