@@ -185,6 +185,7 @@ class HttpxURLFetcher:
                         content=content[: self.max_bytes],
                         raw_content=content[: self.max_bytes],
                         score=1.0,
+                        source_type="user_url",
                     )
 
             raise URLFetchError("The source could not be fetched.")
