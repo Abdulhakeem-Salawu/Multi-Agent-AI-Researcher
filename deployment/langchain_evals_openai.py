@@ -148,7 +148,7 @@ def _start_vllm() -> str:
     min_containers=0,
     max_containers=1,
     buffer_containers=0,
-    scaledown_window=300,
+    scaledown_window=30,  # Shut down the L4 after 30 seconds without inference requests.
     volumes={"/root/.cache/huggingface": cache_volume},
     secrets=[runtime_secret],
 )
