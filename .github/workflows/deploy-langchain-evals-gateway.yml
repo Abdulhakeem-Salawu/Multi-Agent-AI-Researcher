@@ -142,6 +142,15 @@ jobs:
           fi
           gcloud secrets versions add course-modal-api-url --data-file="$RUNNER_TEMP/course-modal-api-url" --project="$PROJECT_ID"
 
+      - name: Allow the dedicated Modal proxy token in the course environment
+        run: |
+          set -euo pipefail
+          TOKEN_ID="$(gcloud secrets versions access latest --secret=course-modal-proxy-id --project="$PROJECT_ID")"
+          test -n "$TOKEN_ID"
+          modal workspace proxy-tokens allow "$TOKEN_ID" main
+          unset TOKEN_ID
+          echo "Course Modal proxy token is authorized for the main environment."
+
       - name: Create course gateway API key and store it in Secret Manager
         run: |
           set -euo pipefail
