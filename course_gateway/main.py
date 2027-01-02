@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import hmac
+import logging
+import os
+from typing import Any
+
+import httpx
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+logger = logging.getLogger("course-qwen-gateway")
+
+app = FastAPI(
+    title="LangChain Academy Qwen Gateway",
+    description="OpenAI-compatible proxy from Cloud Run to the private Modal Qwen vLLM endpoint.",
+    version="1.0.0",
+)
+
+CONNECT_TIMEOUT = float(os.getenv("UPSTREAM_CONNECT_TIMEOUT_SECONDS", "20"))
+REQUEST_TIMEOUT = float(os.getenv("UPSTREAM_REQUEST_TIMEOUT_SECONDS", "840"))
+MODEL_ALIAS = os.getenv("COURSE_MODEL_ALIAS", "gpt-5.5")
+ALLOWED_MODELS = {MODEL_ALIAS, "axteam/Qwen3.5-4B-AWQ-4bit"}
+
+
+def _setting(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise HTTPException(status_code=503, detail=f"Gateway is missing required configuration: {name}.")
+    return value
+
+
+def _verify_key(authorization: str) -> None:
+    expected = _setting("COURSE_GATEWAY_API_KEY")
+    supplied = authorization.removeprefix("Bearer ").strip()
+    if not supplied or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key.")
+
+
+def _upstream_headers() -> dict[str, str]:
+    return {
+        "Modal-Key": _setting("MODAL_PROXY_TOKEN_ID"),
+        "Modal-Secret": _setting("MODAL_PROXY_TOKEN_SECRET"),
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+
+
+def _upstream_url(path: str) -> str:
+    base = _setting("MODAL_QWEN_API_URL").rstrip("/")
+    return f"{base}/{path.lstrip('/')}"
+
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "service": "course-qwen-openai-gateway",
+        "model": MODEL_ALIAS,
+        "upstream": "modal",
+    }
+
+
+@app.get("/v1/models")
+def list_models(authorization: str = Header(default="")) -> dict[str, Any]:
+    _verify_key(authorization)
+    return {
+        "object": "list",
+        "data": [
+            {
+                "id": MODEL_ALIAS,
+                "object": "model",
+                "created": 0,
+                "owned_by": "qwen",
+            }
+        ],
+    }
+
+
+@app.post("/v1/chat/completions")
+async def chat_completions(
+    request: Request,
+    authorization: str = Header(default=""),
+) -> JSONResponse:
+    _verify_key(authorization)
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Request body must be valid JSON.") from exc
+
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+    if payload.get("stream"):
+        raise HTTPException(
+            status_code=400,
+            detail="Streaming is not enabled by this course gateway. Use non-streaming model calls.",
+        )
+
+    requested_model = payload.get("model")
+    if requested_model not in ALLOWED_MODELS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported model. Use {MODEL_ALIAS}.",
+        )
+
+    # The course calls its model gpt-5.5. The Modal worker maps that alias
+    # to the actual Qwen checkpoint before passing the request to vLLM.
+    payload["model"] = MODEL_ALIAS
+
+    timeout = httpx.Timeout(REQUEST_TIMEOUT, connect=CONNECT_TIMEOUT)
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            response = await client.post(
+                _upstream_url("/v1/chat/completions"),
+                headers=_upstream_headers(),
+                json=payload,
+            )
+    except httpx.TimeoutException as exc:
+        logger.warning("Modal inference request timed out.")
+        raise HTTPException(
+            status_code=504,
+            detail="The Qwen inference request timed out. Check the Modal worker and retry.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        logger.exception("Could not reach Modal inference service.")
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not reach the Modal inference service ({type(exc).__name__}).",
+        ) from exc
+
+    content_type = response.headers.get("content-type", "application/json")
+    if response.is_error:
+        # Preserve provider status/error payload without leaking gateway credentials.
+        return JSONResponse(
+            status_code=response.status_code,
+            content={
+                "error": {
+                    "message": "The upstream Qwen inference service rejected the request.",
+                    "type": "upstream_error",
+                    "upstream_status": response.status_code,
+                }
+            },
+        )
+
+    try:
+        result = response.json()
+    except ValueError as exc:
+        logger.error("Modal returned a non-JSON chat completion.")
+        raise HTTPException(status_code=502, detail="The inference service returned invalid JSON.") from exc
+
+    if isinstance(result, dict):
+        result["model"] = MODEL_ALIAS
+    return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/")
+def root() -> dict[str, str]:
+    return {"service": "LangChain Academy Qwen gateway", "health": "/health", "api": "/v1"}
