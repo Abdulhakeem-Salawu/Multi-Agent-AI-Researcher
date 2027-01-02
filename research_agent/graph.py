@@ -12,7 +12,6 @@ from langgraph.types import Send
 
 from research_core.audit import audit_claims, extract_candidate_claims
 from research_core.retrieval import rank_hits_detailed
-from research_core.url_fetch import HttpxURLFetcher
 from research_core.schemas import (
     CandidateClaim,
     ClaimVerification,
@@ -28,6 +27,7 @@ from research_core.schemas import (
     RetrievedHit,
     SearchHit,
 )
+from research_core.url_fetch import HttpxURLFetcher
 from research_observability.instrumentation import InstrumentedChatModel, InstrumentedSearchProvider
 from research_observability.metrics import record_verification
 from research_observability.prompts import prompt_context, resolve_text_prompt
