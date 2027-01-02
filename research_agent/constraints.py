@@ -95,6 +95,27 @@ _PATTERNS: tuple[tuple[str, str, str, re.Pattern[str]], ...] = (
         ),
     ),
     (
+        "style",
+        "preference",
+        "Apply the requested level of research depth and detail.",
+        re.compile(
+            r"\b(?P<target>thoroughly|comprehensively|in[- ]depth|in detail|deeply|"
+            r"with detailed analysis|as detailed as possible)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "timeframe",
+        "preference",
+        "Give priority to recent evidence when evaluating sources.",
+        re.compile(
+            r"\b(?P<target>recent|latest|up[- ]to[- ]date|current)\s+"
+            r"(?:sources|studies|research|developments|information|evidence)\b",
+            re.IGNORECASE,
+        ),
+    ),
+
+    (
         "other",
         "preference",
         "Treat the stated preference as a preference, not an absolute requirement.",
