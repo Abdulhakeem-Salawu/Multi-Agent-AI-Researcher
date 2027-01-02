@@ -47,15 +47,6 @@ jobs:
             gcloud secrets describe "$name" --project="$PROJECT_ID" >/dev/null
           done
 
-      - name: Grant Cloud Run runtime access to course secrets
-        run: |
-          for secret_name in course-modal-proxy-id course-modal-proxy-secret course-modal-api-url course-gateway-api-key; do
-            gcloud secrets add-iam-policy-binding "$secret_name" \
-              --member="serviceAccount:$RUNTIME_SERVICE_ACCOUNT" \
-              --role=roles/secretmanager.secretAccessor \
-              --project="$PROJECT_ID"
-          done
-
       - name: Configure Docker authentication for Artifact Registry
         run: gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
 
