@@ -4,6 +4,7 @@ import ipaddress
 import re
 import socket
 from html.parser import HTMLParser
+from typing import ClassVar
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -16,7 +17,9 @@ class URLFetchError(RuntimeError):
 
 
 class _ReadableHTML(HTMLParser):
-    _IGNORED = {"script", "style", "noscript", "svg", "template", "nav", "footer", "header"}
+    _IGNORED: ClassVar[set[str]] = {
+        "script", "style", "noscript", "svg", "template", "nav", "footer", "header"
+    }
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
