@@ -280,3 +280,16 @@ def test_graph_repairs_hard_format_constraint_before_claim_verification():
     assert report["constraints"][0]["category"] == "format"
     assert llm.audit_calls == 2
     assert llm.verification_calls >= 1
+
+
+def test_thoroughness_and_recency_phrases_are_extracted_as_preferences():
+    question = (
+        "Research thoroughly and think deeply about the assessment using recent studies."
+    )
+
+    constraints = extract_deterministic_constraints(question)
+
+    assert {item.category for item in constraints} >= {"style", "timeframe"}
+    assert all(item.strength == "preference" for item in constraints)
+    assert any(item.target == "thoroughly" for item in constraints)
+    assert any(item.target == "deeply" for item in constraints)
