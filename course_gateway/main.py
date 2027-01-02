@@ -129,7 +129,6 @@ async def chat_completions(
             detail=f"Could not reach the Modal inference service ({type(exc).__name__}).",
         ) from exc
 
-    content_type = response.headers.get("content-type", "application/json")
     if response.is_error:
         # Preserve provider status/error payload without leaking gateway credentials.
         return JSONResponse(
