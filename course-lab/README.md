@@ -81,11 +81,11 @@ The course GPU worker is configured with:
 - one L4 maximum
 - zero minimum containers
 - zero buffer containers
-- a 15-second scale-down window
+- a 5-minute scale-down window
 - 4 physical CPU cores and 16 GiB memory
 - no explicit region override
 
-At published base rates, the worker's requested GPU + CPU + memory cost is approximately $1.06 per active hour, before any regional multiplier and excluding the small Modal API function. Model loading and the 15-second post-request idle tail are billable. Actual usable course hours are lower if other Modal apps have already used part of the shared $30 allowance.
+At published base rates, the worker's requested GPU + CPU + memory cost is approximately $1.06 per active hour at base rates, before idle tail and small web-function overhead, before any regional multiplier and excluding the small Modal API function. Model loading and the 15-second post-request idle tail are billable. Actual usable course hours are lower if other Modal apps have already used part of the shared $30 allowance.
 
 **To prevent out-of-pocket Modal compute charges:** open Modal's Usage & Billing page and set a Workspace usage limit of $30 and a Workspace spend limit of $0. This is a workspace-wide hard cap and can stop the production research app as well as the course when the combined workspace reaches the limit. Choose a lower spend/usage cap only if you deliberately want to reserve credits for other workloads. Review the official [Modal budgets guide](https://modal.com/docs/guide/budgets) before applying the shared cap.
 
