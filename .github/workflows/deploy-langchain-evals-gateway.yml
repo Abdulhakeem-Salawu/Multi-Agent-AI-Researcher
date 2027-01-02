@@ -15,7 +15,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: langchain-academy-evals-gateway
+  group: langchain-academy-cloud-run-gateway-only
   cancel-in-progress: true
 
 env:
