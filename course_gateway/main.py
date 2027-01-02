@@ -130,7 +130,14 @@ async def chat_completions(
         ) from exc
 
     if response.is_error:
-        # Preserve provider status/error payload without leaking gateway credentials.
+        # Modal's proxy edge returns a short authentication error body for 401s.
+        # Log that status for troubleshooting, without logging prompts or headers.
+        if response.status_code in (401, 403):
+            logger.warning(
+                "Modal proxy authentication failed with HTTP %s: %s",
+                response.status_code,
+                response.text[:300],
+            )
         return JSONResponse(
             status_code=response.status_code,
             content={
