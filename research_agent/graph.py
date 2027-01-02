@@ -12,6 +12,7 @@ from langgraph.types import Send
 
 from research_core.audit import audit_claims, extract_candidate_claims
 from research_core.retrieval import rank_hits_detailed
+from research_core.url_fetch import HttpxURLFetcher
 from research_core.schemas import (
     CandidateClaim,
     ClaimVerification,
@@ -46,7 +47,6 @@ from .constraints import (
 from .dependencies import ResearchDependencies
 from .inputs import extract_follow_up_requests, extract_urls, redact_url, strip_urls_and_follow_ups
 from .state import ResearchState
-from research_core.url_fetch import HttpxURLFetcher
 
 _CITATION_RE = re.compile(r"\[(S\d+)\]")
 _SPACE_RE = re.compile(r"\s+")
