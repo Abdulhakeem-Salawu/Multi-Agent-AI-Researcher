@@ -149,18 +149,24 @@ jobs:
           import os
           import secrets
           from pathlib import Path
+          if ! gcloud secrets describe course-gateway-api-key --project="$PROJECT_ID" >/dev/null 2>&1; then
+            gcloud secrets create course-gateway-api-key --replication-policy=automatic --project="$PROJECT_ID"
+          fi
+          if ! gcloud secrets versions list course-gateway-api-key --project="$PROJECT_ID" --filter="state=ENABLED" --format="value(name)" | grep -q .; then
+            python - <<'PY'
+          import os
+          import secrets
+          from pathlib import Path
           value = "lcqe_" + secrets.token_urlsafe(48)
           path = Path(os.environ["RUNNER_TEMP"]) / "course-gateway-api-key"
           path.write_text(value, encoding="utf-8")
           os.chmod(path, 0o600)
           print("::add-mask::" + value)
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
-              f.write("COURSE_GATEWAY_API_KEY=" + value + "\n")
           PY
-          if ! gcloud secrets describe course-gateway-api-key --project="$PROJECT_ID" >/dev/null 2>&1; then
-            gcloud secrets create course-gateway-api-key --replication-policy=automatic --project="$PROJECT_ID"
+            gcloud secrets versions add course-gateway-api-key --data-file="$RUNNER_TEMP/course-gateway-api-key" --project="$PROJECT_ID"
+          else
+            echo "Existing course gateway API key retained; no rotation performed."
           fi
-          gcloud secrets versions add course-gateway-api-key --data-file="$RUNNER_TEMP/course-gateway-api-key" --project="$PROJECT_ID"
 
       - name: Grant Cloud Run runtime access to course secrets
         run: |
@@ -178,6 +184,7 @@ jobs:
           IMAGE_URI="us-central1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/$SERVICE_NAME:$GITHUB_SHA"
           BUILD_ID="$(gcloud builds submit course_gateway \
             --tag="$IMAGE_URI" \
+            --service-account="projects/$PROJECT_NUMBER/serviceAccounts/$RUNTIME_SERVICE_ACCOUNT" \
             --project="$PROJECT_ID" \
             --region="$REGION" \
             --async \
@@ -263,6 +270,47 @@ jobs:
                   time.sleep(5)
           else:
               raise SystemExit(f"Cloud Run health check failed: {type(last_error).__name__}")
+          PY
+
+      - name: Verify authenticated OpenAI chat-completions endpoint
+        env:
+          GATEWAY_URL: ${{ steps.service.outputs.url }}
+        run: |
+          set -euo pipefail
+          gcloud secrets versions access latest --secret=course-gateway-api-key --project="$PROJECT_ID" > "$RUNNER_TEMP/course-gateway-api-key"
+          chmod 600 "$RUNNER_TEMP/course-gateway-api-key"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import httpx
+
+          base = os.environ["GATEWAY_URL"].rstrip("/")
+          key = Path(os.environ["RUNNER_TEMP"] + "/course-gateway-api-key").read_text().strip()
+          print("::add-mask::" + key)
+
+          with httpx.Client(timeout=httpx.Timeout(600.0, connect=20.0)) as client:
+              models = client.get(base + "/v1/models", headers={"Authorization": "Bearer " + key})
+              models.raise_for_status()
+              available = {item["id"] for item in models.json().get("data", [])}
+              if "gpt-5.5" not in available:
+                  raise SystemExit("Gateway did not advertise the course model alias.")
+
+              response = client.post(
+                  base + "/v1/chat/completions",
+                  headers={"Authorization": "Bearer " + key},
+                  json={
+                      "model": "gpt-5.5",
+                      "messages": [{"role": "user", "content": "Reply with exactly CLOUD_RUN_QWEN_OK."}],
+                      "temperature": 0,
+                      "max_tokens": 24,
+                  },
+              )
+              response.raise_for_status()
+              result = response.json()
+              answer = result["choices"][0]["message"].get("content") or ""
+              if "CLOUD_RUN_QWEN_OK" not in answer:
+                  raise SystemExit("Gateway returned an unexpected Qwen completion.")
+          print("Authenticated OpenAI-compatible model request passed end to end.")
           PY
 
       - name: Deployment summary
