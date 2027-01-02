@@ -1,0 +1,108 @@
+name: Verify LangChain Academy Qwen gateway end to end
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feature/langchain-evals-lab"]
+    paths:
+      - "course-lab/run-gateway-e2e-once.txt"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: langchain-academy-qwen-e2e
+  cancel-in-progress: false
+
+env:
+  PROJECT_ID: pioneering-axe-233302
+  REGION: us-central1
+  SERVICE_NAME: langchain-academy-qwen-gateway
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/676702284459/locations/global/workloadIdentityPools/github-actions/providers/course-github-provider
+          service_account: research-api-deployer@pioneering-axe-233302.iam.gserviceaccount.com
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Retrieve gateway endpoint and private API key
+        id: config
+        run: |
+          set -euo pipefail
+          URL="$(gcloud run services describe "$SERVICE_NAME" --project="$PROJECT_ID" --region="$REGION" --format='value(status.url)')"
+          test -n "$URL"
+          gcloud secrets versions access latest --secret=course-gateway-api-key --project="$PROJECT_ID" > "$RUNNER_TEMP/course-gateway-api-key"
+          chmod 600 "$RUNNER_TEMP/course-gateway-api-key"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Test authenticated OpenAI-compatible Qwen completion
+        env:
+          GATEWAY_URL: ${{ steps.config.outputs.url }}
+        timeout-minutes: 20
+        run: |
+          python - <<'PY'
+          import os
+          import time
+          from pathlib import Path
+          import httpx
+
+          base = os.environ["GATEWAY_URL"].rstrip("/")
+          key = Path(os.environ["RUNNER_TEMP"] + "/course-gateway-api-key").read_text().strip()
+          print("::add-mask::" + key)
+
+          timeout = httpx.Timeout(780.0, connect=20.0)
+          with httpx.Client(timeout=timeout) as client:
+              health = client.get(base + "/health")
+              health.raise_for_status()
+              models = client.get(base + "/v1/models", headers={"Authorization": "Bearer " + key})
+              models.raise_for_status()
+              model_ids = {item["id"] for item in models.json().get("data", [])}
+              if "gpt-5.5" not in model_ids:
+                  raise SystemExit("Gateway is missing the gpt-5.5 compatibility alias.")
+
+              last_error = None
+              for attempt in range(2):
+                  try:
+                      response = client.post(
+                          base + "/v1/chat/completions",
+                          headers={"Authorization": "Bearer " + key},
+                          json={
+                              "model": "gpt-5.5",
+                              "messages": [{"role": "user", "content": "Reply with exactly COURSE_GATEWAY_QWEN_OK."}],
+                              "temperature": 0,
+                              "max_tokens": 32,
+                          },
+                      )
+                      if response.is_error:
+                          raise RuntimeError(f"Gateway returned HTTP {response.status_code}.")
+                      answer = response.json()["choices"][0]["message"].get("content") or ""
+                      if "COURSE_GATEWAY_QWEN_OK" not in answer:
+                          raise RuntimeError("Qwen returned an unexpected completion.")
+                      print("PASS: authenticated OpenAI-compatible chat completion reached Qwen.")
+                      break
+                  except Exception as exc:
+                      last_error = exc
+                      if attempt == 0:
+                          print(f"First inference attempt failed ({type(exc).__name__}); retrying once.")
+                          time.sleep(10)
+              else:
+                  raise SystemExit(f"End-to-end Qwen gateway test failed: {last_error}")
+          PY
+
+      - name: Report endpoint
+        env:
+          GATEWAY_URL: ${{ steps.config.outputs.url }}
+        run: |
+          echo "Verified Cloud Run gateway: $GATEWAY_URL"
+          echo "OpenAI base URL: $GATEWAY_URL/v1"
+          echo "Model alias: gpt-5.5 (served by Qwen3.5-4B-AWQ-4bit)"
