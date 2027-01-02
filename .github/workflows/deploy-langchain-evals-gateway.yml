@@ -1,0 +1,277 @@
+name: Deploy LangChain Academy Qwen Gateway
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feature/langchain-evals-lab"]
+    paths:
+      - "deployment/langchain_evals_openai.py"
+      - "deployment/vllm-constraints.txt"
+      - "course_gateway/**"
+      - ".github/workflows/deploy-langchain-evals-gateway.yml"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: langchain-academy-evals-gateway
+  cancel-in-progress: true
+
+env:
+  PROJECT_ID: pioneering-axe-233302
+  PROJECT_NUMBER: "676702284459"
+  REGION: us-central1
+  SERVICE_NAME: langchain-academy-qwen-gateway
+  RUNTIME_SERVICE_ACCOUNT: research-api-runtime@pioneering-axe-233302.iam.gserviceaccount.com
+  DEPLOY_SERVICE_ACCOUNT: research-api-deployer@pioneering-axe-233302.iam.gserviceaccount.com
+  MODAL_APP_NAME: langchain-academy-evals-qwen
+  COURSE_QWEN_MODEL_ID: axteam/Qwen3.5-4B-AWQ-4bit
+  COURSE_QWEN_MODEL_REVISION: main
+  COURSE_QWEN_MAX_MODEL_LEN: "32768"
+  COURSE_QWEN_MAX_NUM_SEQS: "8"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install Modal CLI
+        run: python -m pip install -e ".[cloud]"
+
+      - name: Authenticate to Google Cloud with course-branch Workload Identity
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/676702284459/locations/global/workloadIdentityPools/github-actions/providers/course-github-provider
+          service_account: research-api-deployer@pioneering-axe-233302.iam.gserviceaccount.com
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Normalize Modal credentials
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          keys = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "HF_TOKEN")
+          with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as f:
+              for key in keys:
+                  value = "".join(os.getenv(key, "").splitlines()).strip()
+                  if value:
+                      f.write(f"{key}={value}\n")
+          PY
+          test -n "$MODAL_TOKEN_ID" || (echo "::error::Missing MODAL_TOKEN_ID secret." && exit 1)
+          test -n "$MODAL_TOKEN_SECRET" || (echo "::error::Missing MODAL_TOKEN_SECRET secret." && exit 1)
+
+      - name: Deploy isolated Modal Qwen inference service
+        run: modal deploy deployment/langchain_evals_openai.py
+
+      - name: Smoke-test generation, tool calling and image input
+        timeout-minutes: 45
+        run: modal run deployment/langchain_evals_openai.py::smoke_test_course_api
+
+      - name: Resolve Modal inference API URL
+        id: modal-url
+        run: |
+          python - <<'PY'
+          import os
+          import modal
+          fn = modal.Function.from_name("langchain-academy-evals-qwen", "openai_api")
+          url = fn.get_web_url()
+          if not url or not url.startswith("https://"):
+              raise SystemExit("Modal did not return an HTTPS web URL.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"url={url.rstrip('/')}\n")
+          print("Resolved the Modal API URL.")
+          PY
+
+      - name: Create dedicated Modal proxy token if missing
+        id: modal-proxy
+        env:
+          COURSE_MODAL_API_URL: ${{ steps.modal-url.outputs.url }}
+        run: |
+          set -euo pipefail
+          if ! gcloud secrets describe course-modal-proxy-id --project="$PROJECT_ID" >/dev/null 2>&1 || \
+             ! gcloud secrets describe course-modal-proxy-secret --project="$PROJECT_ID" >/dev/null 2>&1; then
+            modal workspace proxy-tokens create --name gcp-langchain-academy-qwen --json > "$RUNNER_TEMP/course-modal-proxy.json"
+            python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          payload = json.loads(Path(os.environ["RUNNER_TEMP"] + "/course-modal-proxy.json").read_text())
+          found = []
+          def walk(value):
+              if isinstance(value, dict):
+                  for item in value.values(): walk(item)
+              elif isinstance(value, list):
+                  for item in value: walk(item)
+              elif isinstance(value, str):
+                  found.append(value)
+          walk(payload)
+          token_id = next((v for v in found if v.startswith("wk-")), None)
+          token_secret = next((v for v in found if v.startswith("ws-")), None)
+          if not token_id or not token_secret:
+              raise SystemExit("Modal proxy-token response did not contain expected credentials.")
+          root = Path(os.environ["RUNNER_TEMP"])
+          (root / "course-modal-proxy-id").write_text(token_id)
+          (root / "course-modal-proxy-secret").write_text(token_secret)
+          for value in (token_id, token_secret):
+              print("::add-mask::" + value)
+          PY
+            for item in course-modal-proxy-id course-modal-proxy-secret; do
+              secret_name="$item"
+              gcloud secrets describe "$secret_name" --project="$PROJECT_ID" >/dev/null 2>&1 || \
+                gcloud secrets create "$secret_name" --replication-policy=automatic --project="$PROJECT_ID"
+            done
+            gcloud secrets versions add course-modal-proxy-id --data-file="$RUNNER_TEMP/course-modal-proxy-id" --project="$PROJECT_ID"
+            gcloud secrets versions add course-modal-proxy-secret --data-file="$RUNNER_TEMP/course-modal-proxy-secret" --project="$PROJECT_ID"
+          fi
+
+          printf '%s' "$COURSE_MODAL_API_URL" > "$RUNNER_TEMP/course-modal-api-url"
+          if ! gcloud secrets describe course-modal-api-url --project="$PROJECT_ID" >/dev/null 2>&1; then
+            gcloud secrets create course-modal-api-url --replication-policy=automatic --project="$PROJECT_ID"
+          fi
+          gcloud secrets versions add course-modal-api-url --data-file="$RUNNER_TEMP/course-modal-api-url" --project="$PROJECT_ID"
+
+      - name: Create course gateway API key and store it in Secret Manager
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import secrets
+          from pathlib import Path
+          value = "lcqe_" + secrets.token_urlsafe(48)
+          path = Path(os.environ["RUNNER_TEMP"]) / "course-gateway-api-key"
+          path.write_text(value, encoding="utf-8")
+          os.chmod(path, 0o600)
+          print("::add-mask::" + value)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
+              f.write("COURSE_GATEWAY_API_KEY=" + value + "\n")
+          PY
+          if ! gcloud secrets describe course-gateway-api-key --project="$PROJECT_ID" >/dev/null 2>&1; then
+            gcloud secrets create course-gateway-api-key --replication-policy=automatic --project="$PROJECT_ID"
+          fi
+          gcloud secrets versions add course-gateway-api-key --data-file="$RUNNER_TEMP/course-gateway-api-key" --project="$PROJECT_ID"
+
+      - name: Grant Cloud Run runtime access to course secrets
+        run: |
+          for secret_name in course-modal-proxy-id course-modal-proxy-secret course-modal-api-url course-gateway-api-key; do
+            gcloud secrets add-iam-policy-binding "$secret_name" \
+              --member="serviceAccount:$RUNTIME_SERVICE_ACCOUNT" \
+              --role=roles/secretmanager.secretAccessor \
+              --project="$PROJECT_ID"
+          done
+
+      - name: Build Cloud Run gateway image
+        id: build
+        run: |
+          set -euo pipefail
+          IMAGE_URI="us-central1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/$SERVICE_NAME:$GITHUB_SHA"
+          BUILD_ID="$(gcloud builds submit course_gateway \
+            --tag="$IMAGE_URI" \
+            --project="$PROJECT_ID" \
+            --region="$REGION" \
+            --async \
+            --format='value(ID)')"
+          test -n "$BUILD_ID"
+          echo "Cloud Build submitted: $BUILD_ID"
+          status=""
+          for attempt in $(seq 1 120); do
+            status="$(gcloud builds describe "$BUILD_ID" --project="$PROJECT_ID" --region="$REGION" --format='value(status)' 2>/dev/null || true)"
+            case "$status" in
+              SUCCESS) break ;;
+              FAILURE|INTERNAL_ERROR|TIMEOUT|CANCELLED|EXPIRED)
+                gcloud builds describe "$BUILD_ID" --project="$PROJECT_ID" --region="$REGION" --format=yaml >&2 || true
+                exit 1 ;;
+            esac
+            sleep 10
+          done
+          test "$status" = "SUCCESS" || (echo "Cloud Build did not succeed." >&2 && exit 1)
+          echo "image=$IMAGE_URI" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy scale-to-zero Cloud Run gateway
+        env:
+          IMAGE_URI: ${{ steps.build.outputs.image }}
+        run: |
+          gcloud run deploy "$SERVICE_NAME" \
+            --image="$IMAGE_URI" \
+            --project="$PROJECT_ID" \
+            --region="$REGION" \
+            --platform=managed \
+            --service-account="$RUNTIME_SERVICE_ACCOUNT" \
+            --allow-unauthenticated \
+            --cpu=1 \
+            --memory=512Mi \
+            --min=0 \
+            --max=3 \
+            --concurrency=10 \
+            --timeout=900 \
+            --cpu-throttling \
+            --set-env-vars="COURSE_MODEL_ALIAS=gpt-5.5,UPSTREAM_CONNECT_TIMEOUT_SECONDS=20,UPSTREAM_REQUEST_TIMEOUT_SECONDS=840" \
+            --set-secrets=COURSE_GATEWAY_API_KEY=course-gateway-api-key:latest,MODAL_PROXY_TOKEN_ID=course-modal-proxy-id:latest,MODAL_PROXY_TOKEN_SECRET=course-modal-proxy-secret:latest,MODAL_QWEN_API_URL=course-modal-api-url:latest
+
+      - name: Verify Cloud Run readiness
+        id: service
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 60); do
+            json="$(gcloud run services describe "$SERVICE_NAME" --project="$PROJECT_ID" --region="$REGION" --format=json 2>/dev/null || true)"
+            if [ -n "$json" ]; then
+              url="$(printf '%s' "$json" | python -c 'import json,sys; print(json.load(sys.stdin).get("status",{}).get("url",""))')"
+              ready="$(printf '%s' "$json" | python -c 'import json,sys; s=json.load(sys.stdin).get("status",{}); print(next((x.get("status","") for x in s.get("conditions",[]) if x.get("type")=="Ready"),""))')"
+              if [ "$ready" = "True" ] && [ -n "$url" ]; then
+                echo "url=$url" >> "$GITHUB_OUTPUT"
+                echo "Cloud Run gateway is ready."
+                exit 0
+              fi
+            fi
+            sleep 10
+          done
+          gcloud run services describe "$SERVICE_NAME" --project="$PROJECT_ID" --region="$REGION" --format=yaml
+          exit 1
+
+      - name: Verify gateway health endpoint
+        env:
+          GATEWAY_URL: ${{ steps.service.outputs.url }}
+        run: |
+          python - <<'PY'
+          import os
+          import time
+          import httpx
+          url = os.environ["GATEWAY_URL"].rstrip("/") + "/health"
+          last_error = None
+          for _ in range(12):
+              try:
+                  response = httpx.get(url, timeout=15)
+                  response.raise_for_status()
+                  body = response.json()
+                  if body.get("status") == "ok" and body.get("model") == "gpt-5.5":
+                      print("Cloud Run health check passed.")
+                      break
+                  raise RuntimeError("Unexpected gateway health response.")
+              except Exception as exc:
+                  last_error = exc
+                  time.sleep(5)
+          else:
+              raise SystemExit(f"Cloud Run health check failed: {type(last_error).__name__}")
+          PY
+
+      - name: Deployment summary
+        env:
+          GATEWAY_URL: ${{ steps.service.outputs.url }}
+        run: |
+          echo "Course gateway deployed."
+          echo "Cloud Run URL: $GATEWAY_URL"
+          echo "OpenAI base URL: $GATEWAY_URL/v1"
+          echo "Model alias: gpt-5.5 (routes to Qwen3.5-4B-AWQ-4bit)"
+          echo "Cloud Run min instances: 0; max instances: 3"
+          echo "Gateway API key is stored in Secret Manager and is not printed."
