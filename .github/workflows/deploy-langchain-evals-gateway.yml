@@ -1,4 +1,5 @@
 name: Deploy LangChain Academy Qwen Gateway
+# Build includes Modal 303 continuation handling and validates live inference after rollout.
 
 on:
   workflow_dispatch:
@@ -113,6 +114,84 @@ jobs:
             sleep 5
           done
           printf '%s' "$body" | python -c 'import json,sys; d=json.load(sys.stdin); assert d.get("status")=="ok" and d.get("model")=="gpt-5.5"'
+
+      - name: Test OpenAI-compatible inference and tool calling
+        env:
+          GATEWAY_URL: ${{ steps.service.outputs.url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          API_KEY="$(gcloud secrets versions access latest --secret=course-gateway-api-key --project="$PROJECT_ID")"
+          test -n "$API_KEY"
+          echo "::add-mask::$API_KEY"
+          COURSE_GATEWAY_API_KEY="$API_KEY" GATEWAY_URL="$GATEWAY_URL" python - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          base = os.environ["GATEWAY_URL"].rstrip("/")
+          key = os.environ["COURSE_GATEWAY_API_KEY"]
+
+          def call(path, payload=None):
+              data = None if payload is None else json.dumps(payload).encode()
+              request = urllib.request.Request(
+                  base + path,
+                  data=data,
+                  method="GET" if data is None else "POST",
+                  headers={
+                      "Authorization": "Bearer " + key,
+                      "Content-Type": "application/json",
+                      "Accept": "application/json",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=900) as response:
+                      return response.status, json.loads(response.read())
+              except urllib.error.HTTPError as exc:
+                  detail = exc.read(1000).decode("utf-8", "replace")
+                  raise RuntimeError(f"Gateway returned HTTP {exc.code}: {detail}") from None
+
+          status, models = call("/v1/models")
+          model_ids = [item.get("id") for item in models.get("data", [])]
+          assert status == 200 and "gpt-5.5" in model_ids, model_ids
+          print("PASS: model listing")
+
+          status, completion = call("/v1/chat/completions", {
+              "model": "gpt-5.5",
+              "messages": [{"role": "user", "content": "Reply with exactly COURSE_QWEN_GATEWAY_READY."}],
+              "temperature": 0,
+              "max_tokens": 32,
+          })
+          answer = completion["choices"][0]["message"].get("content") or ""
+          assert status == 200 and "COURSE_QWEN_GATEWAY_READY" in answer, answer[:300]
+          print("PASS: non-streaming chat completion")
+
+          status, tool_response = call("/v1/chat/completions", {
+              "model": "gpt-5.5",
+              "messages": [{"role": "user", "content": "Call lookup_weather for Lagos. Do not answer without calling it."}],
+              "tools": [{
+                  "type": "function",
+                  "function": {
+                      "name": "lookup_weather",
+                      "description": "Look up weather for a city.",
+                      "parameters": {
+                          "type": "object",
+                          "properties": {"city": {"type": "string"}},
+                          "required": ["city"],
+                      },
+                  },
+              }],
+              "tool_choice": "required",
+              "temperature": 0,
+              "max_tokens": 128,
+          })
+          calls = tool_response["choices"][0]["message"].get("tool_calls") or []
+          assert status == 200 and calls and calls[0]["function"]["name"] == "lookup_weather"
+          print("PASS: parsed function/tool call")
+          print("ENDPOINT TEST: ALL CHECKS PASSED")
+          PY
 
       - name: Deployment summary
         env:
