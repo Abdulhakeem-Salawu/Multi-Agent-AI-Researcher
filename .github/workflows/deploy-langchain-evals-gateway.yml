@@ -100,31 +100,19 @@ jobs:
             gcloud run services describe "$SERVICE_NAME" --project="$PROJECT_ID" --region="$REGION" --format=yaml
             exit 1
           }
-          python - <<'PY'
-          import json
-          import os
-          import time
-          import httpx
-
-          url = os.environ["GITHUB_OUTPUT"]
-          lines = open(url, encoding="utf-8").read().splitlines()
-          base = next(x.split("=", 1)[1] for x in lines if x.startswith("url="))
-          last_error = None
-          for _ in range(12):
-              try:
-                  response = httpx.get(base.rstrip("/") + "/health", timeout=15)
-                  response.raise_for_status()
-                  body = response.json()
-                  if body.get("status") == "ok" and body.get("model") == "gpt-5.5":
-                      print("Cloud Run gateway is healthy.")
-                      break
-                  raise RuntimeError("Unexpected health response.")
-              except Exception as exc:
-                  last_error = exc
-                  time.sleep(5)
-          else:
-              raise SystemExit(f"Gateway health check failed: {type(last_error).__name__}")
-          PY
+          set -euo pipefail
+          url="${url:-}"
+          test -n "$url"
+          body=""
+          for attempt in $(seq 1 12); do
+            body="$(curl --fail --silent --show-error "$url/health" || true)"
+            if [ -n "$body" ] && printf '%s' "$body" | python -c 'import json,sys; d=json.load(sys.stdin); raise SystemExit(0 if d.get("status")=="ok" and d.get("model")=="gpt-5.5" else 1)' ; then
+              echo "Cloud Run gateway is healthy."
+              break
+            fi
+            sleep 5
+          done
+          printf '%s' "$body" | python -c 'import json,sys; d=json.load(sys.stdin); assert d.get("status")=="ok" and d.get("model")=="gpt-5.5"'
 
       - name: Deployment summary
         env:
