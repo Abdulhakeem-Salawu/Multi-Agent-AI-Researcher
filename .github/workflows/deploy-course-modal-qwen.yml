@@ -151,5 +151,3 @@ jobs:
           fi
           gcloud secrets versions add course-modal-api-url --data-file="$RUNNER_TEMP/course-modal-api-url" --project="$PROJECT_ID"
 
-      - name: Show workspace compute and credit summary
-        run: modal billing summary --for "this month"
