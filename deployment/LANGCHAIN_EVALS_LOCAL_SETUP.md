@@ -71,6 +71,7 @@ Alternatively, use VS Code's Jupyter extension with the environment created by `
 
 - The gateway exposes the OpenAI Chat Completions shape, model alias `gpt-5.5`, and authenticated access using the gateway key.
 - Non-streaming chat completions, tool calls and image input are the target compatibility surface. Streaming is not enabled in the current gateway implementation.
+- Modal may return HTTP 303 for requests that run longer than its HTTP idle window. The Cloud Run gateway now follows these continuation redirects only when they remain on the configured Modal host, while retaining proxy authentication. This prevents a long cold start from being surfaced as a non-JSON 502 response.
 - The same endpoint configuration applies to the travel agent and course LLM judges, including code that calls `init_chat_model("openai:gpt-5.5")`.
 - Keep the notebooks and working tree local. The course uses LangSmith for tracing and evaluation artifacts; no Cloud Storage notebook mount is required for this workflow.
 
