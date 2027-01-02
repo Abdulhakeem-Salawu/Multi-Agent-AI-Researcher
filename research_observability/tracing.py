@@ -3,13 +3,14 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import wraps
 from threading import Lock
 from time import perf_counter
 from typing import Any, TypeVar
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .metrics import record_node
 from .prompts import current_prompt_metadata
@@ -18,6 +19,50 @@ logger = logging.getLogger(__name__)
 F = TypeVar("F", bound=Callable[..., Any])
 _OTLP_LOCK = Lock()
 _OTLP_PROVIDER_IDS: set[int] = set()
+_URL_RE = re.compile(r"""https?://[^\s<>\[\]"']+""", re.IGNORECASE)
+_BEARER_RE = re.compile(r"(?i)\b(Bearer)\s+[A-Za-z0-9._~+/-]+=*")
+
+
+def redact_sensitive_value(value: Any) -> Any:
+    """Redact credential-like URL query parameters and bearer tokens for telemetry."""
+    secret_keys = {
+        "token", "lookup_token", "access_token", "refresh_token", "api_key",
+        "apikey", "secret", "signature", "sig", "authorization", "auth",
+        "password", "passwd", "session", "client_secret",
+    }
+
+    def redact_text(text: str) -> str:
+        def replace_url(match: re.Match[str]) -> str:
+            candidate = match.group(0)
+            suffix = ""
+            while candidate and candidate[-1] in ".,;:!?)]}":
+                suffix = candidate[-1] + suffix
+                candidate = candidate[:-1]
+            try:
+                parsed = urlsplit(candidate)
+                query = [
+                    (key, "[REDACTED]" if key.casefold() in secret_keys else item)
+                    for key, item in parse_qsl(parsed.query, keep_blank_values=True)
+                ]
+                safe = urlunsplit(
+                    (parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment)
+                )
+                return safe + suffix
+            except ValueError:
+                return "[URL REDACTED]" + suffix
+
+        text = _URL_RE.sub(replace_url, text)
+        return _BEARER_RE.sub(r"\1 [REDACTED]", text)
+
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, dict):
+        return {key: redact_sensitive_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_sensitive_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(redact_sensitive_value(item) for item in value)
+    return value
 
 
 def trace_content_enabled() -> bool:
@@ -169,7 +214,7 @@ def observation(
                     span.update(
                         level="ERROR",
                         status_message=(
-                            f"{type(exc).__name__}: {exc}"
+                            redact_sensitive_value(f"{type(exc).__name__}: {exc}")
                             if trace_content_enabled()
                             else type(exc).__name__
                         ),
@@ -213,13 +258,13 @@ def instrument_node(name: str, function: F) -> F:
         with observation(
             name,
             metadata={"research.node": name},
-            input=state if trace_content_enabled() else None,
+            input=redact_sensitive_value(state) if trace_content_enabled() else None,
         ) as span:
             try:
                 result = function(state)
                 outcome = "success"
                 if trace_content_enabled() and hasattr(span, "update"):
-                    span.update(output=result)
+                    span.update(output=redact_sensitive_value(result))
                 elif hasattr(span, "set_attribute"):
                     span.set_attribute("research.outcome", outcome)
                 return result
@@ -228,7 +273,7 @@ def instrument_node(name: str, function: F) -> F:
                     span.update(
                         level="ERROR",
                         status_message=(
-                            f"{type(exc).__name__}: {exc}"
+                            redact_sensitive_value(f"{type(exc).__name__}: {exc}")
                             if trace_content_enabled()
                             else type(exc).__name__
                         ),
