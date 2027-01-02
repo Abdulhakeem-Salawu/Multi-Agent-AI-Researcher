@@ -147,7 +147,7 @@ def _start_vllm() -> str:
     min_containers=0,
     max_containers=1,
     buffer_containers=0,
-    scaledown_window=15,
+    scaledown_window=300,
     volumes={"/root/.cache/huggingface": cache_volume},
     secrets=[runtime_secret],
 )
