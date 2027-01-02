@@ -201,7 +201,17 @@ class CourseQwenWorker:
         }
 
 
-@app.function(\n    image=image,\n    cpu=0.25,\n    memory=512,\n    timeout=900,\n    min_containers=0,\n    max_containers=1,\n    buffer_containers=0,\n    scaledown_window=15,\n    secrets=[runtime_secret],\n)
+@app.function(
+    image=image,
+    cpu=0.25,
+    memory=512,
+    timeout=900,
+    min_containers=0,
+    max_containers=1,
+    buffer_containers=0,
+    scaledown_window=15,
+    secrets=[runtime_secret],
+)
 @modal.asgi_app(requires_proxy_auth=True)
 def openai_api():
     api = FastAPI(
