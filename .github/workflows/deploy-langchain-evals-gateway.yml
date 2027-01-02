@@ -145,10 +145,6 @@ jobs:
       - name: Create course gateway API key and store it in Secret Manager
         run: |
           set -euo pipefail
-          python - <<'PY'
-          import os
-          import secrets
-          from pathlib import Path
           if ! gcloud secrets describe course-gateway-api-key --project="$PROJECT_ID" >/dev/null 2>&1; then
             gcloud secrets create course-gateway-api-key --replication-policy=automatic --project="$PROJECT_ID"
           fi
