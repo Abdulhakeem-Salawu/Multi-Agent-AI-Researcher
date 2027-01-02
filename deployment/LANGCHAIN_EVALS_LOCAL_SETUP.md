@@ -78,4 +78,10 @@ Alternatively, use VS Code's Jupyter extension with the environment created by `
 
 The Cloud Run gateway is request-based with no minimum instances and a maximum of one gateway container. The Modal GPU worker is configured with zero minimum containers, a maximum of one L4, no buffer container, and a 30-second idle scale-down window. Model files remain in a separate Modal volume, so the weights can be cached without keeping the GPU alive.
 
-Modal's Starter compute credit is workspace-wide, not exclusive to this course. Existing Modal apps in the same workspace also consume it. Scaling to zero prevents idle GPU charges but does not by itself impose a hard monthly spending cap; monitor Usage & Billing in Modal and set a workspace budget/usage limit there if you need to prevent charges above the included credit.
+Modal's Starter plan includes $30/month of compute credit, shared by every app in the workspace. At the published L4 GPU rate of $0.000206/second, the GPU component alone is $0.7416 per active hour; CPU and memory are additional. The course worker's 30-second scale-down window reduces idle GPU billing, but scale-to-zero is not itself a monthly spend cap.
+
+For a hard free-allowance guardrail, open Modal **Settings → Usage & Billing** and set:
+- **Workspace usage limit: $30/month** (caps total workspace usage before credits).
+- **Workspace spend limit: $0/month** (prevents out-of-pocket charges after credits).
+
+These limits apply to the entire Modal workspace, including your existing Multi-Agent AI Researcher app. The usage limit can stop that production app as well once the shared cap is reached. Starter does not offer per-environment budgets, so there is no separate course-only hard cap at this plan level. Modal Volumes may still incur storage charges above the included 1 TiB allowance; this course's model cache is small relative to that allowance.
