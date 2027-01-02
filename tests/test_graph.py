@@ -325,3 +325,56 @@ def test_verifier_cannot_mark_claim_supported_with_fabricated_quote():
     assert verification["supporting_evidence"] == []
     assert verification["span_warnings"]
     assert report["report_review"]["ready_for_publication"] is False
+
+
+def test_graph_fetches_supplied_urls_and_preserves_mock_interview_follow_up():
+    class FakeURLFetcher:
+        def __init__(self):
+            self.calls = []
+
+        def fetch(self, url):
+            self.calls.append(url)
+            return SearchHit(
+                title="Andela GenAI Engineering preparation guide",
+                url="https://example.org/andela-guide?lookup_token=private-source-token",
+                content=(
+                    "The practical assessment evaluates retrieval, prompt engineering, "
+                    "Python implementation, model integration, and tests. Candidates should "
+                    "explain technical trade-offs and validate the implementation."
+                ),
+                score=1.0,
+            )
+
+    fetcher = FakeURLFetcher()
+    provider = StaticSearchProvider([])
+    graph = build_research_graph(
+        ResearchDependencies(
+            search_provider=provider,
+            llm=None,
+            url_fetcher=fetcher,
+            max_queries=1,
+            max_results_per_query=5,
+            max_evidence_sources=5,
+            max_research_rounds=0,
+        )
+    )
+    supplied_url = "https://andela.example/prep?lookup_token=user-supplied-secret"
+    question = (
+        "Research thoroughly what the Andela GenAI Engineering practical assessment may look like. "
+        f"These links should help you further: {supplied_url}\n"
+        "Yes, let's do the mock interview."
+    )
+
+    result = graph.invoke({"question": question})
+    report = result["report"]
+
+    assert fetcher.calls == [supplied_url]
+    assert provider.calls
+    assert all("lookup_token" not in query for query in provider.calls)
+    assert all("mock interview" not in query.lower() for query in provider.calls)
+    assert report["sources"]
+    assert report["sources"][0]["source_type"] == "user_url"
+    assert "private-source-token" not in str(report["sources"])
+    assert "user-supplied-secret" not in report["question"]
+    assert report["follow_up_requests"] == ["Yes, let's do the mock interview."]
+    assert any(item["category"] == "style" for item in report["constraints"])
