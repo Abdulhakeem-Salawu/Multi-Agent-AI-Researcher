@@ -141,11 +141,13 @@ def _start_vllm() -> str:
 @app.cls(
     image=image,
     gpu="L4",
-    cpu=8,
-    memory=32768,
+    cpu=4,
+    memory=16384,
     timeout=900,
+    min_containers=0,
     max_containers=1,
-    scaledown_window=300,
+    buffer_containers=0,
+    scaledown_window=15,
     volumes={"/root/.cache/huggingface": cache_volume},
     secrets=[runtime_secret],
 )
@@ -199,7 +201,7 @@ class CourseQwenWorker:
         }
 
 
-@app.function(image=image, timeout=900, max_containers=3, secrets=[runtime_secret])
+@app.function(\n    image=image,\n    cpu=0.25,\n    memory=512,\n    timeout=900,\n    min_containers=0,\n    max_containers=1,\n    buffer_containers=0,\n    scaledown_window=15,\n    secrets=[runtime_secret],\n)
 @modal.asgi_app(requires_proxy_auth=True)
 def openai_api():
     api = FastAPI(
