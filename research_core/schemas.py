@@ -40,6 +40,7 @@ class ResearchBrief(BaseModel):
     timeframe: str | None = Field(default=None, max_length=120)
     required_dimensions: list[str] = Field(default_factory=list, max_length=12)
     constraints: list[str] = Field(default_factory=list, max_length=12)
+    methodological_guidance: list[str] = Field(default_factory=list, max_length=12)
     exclusions: list[str] = Field(default_factory=list, max_length=12)
     facets: list[ResearchFacet] = Field(default_factory=list, max_length=8)
 
