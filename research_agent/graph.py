@@ -372,12 +372,15 @@ def build_research_graph(
     ) -> str:
         if llm is None:
             raise RuntimeError("No LLM is configured for this operation.")
+        # Preserve secrets for the runtime URL fetcher only; never pass them to a model.
+        user_prompt = str(redact_sensitive_value(user_prompt))
         if constraints:
+            safe_constraints = redact_sensitive_value(constraints)
             user_prompt = (
                 "ACTIVE USER CONSTRAINT CONTRACT. Apply every hard requirement. "
                 "Respect preferences where possible. If a requirement cannot be met, "
                 "state that explicitly instead of silently ignoring it.\n"
-                + constraint_context(constraints)
+                + constraint_context(safe_constraints)
                 + "\n\n"
                 + user_prompt
             )
@@ -1714,6 +1717,10 @@ def build_research_graph(
             research_rounds=int(state.get("research_round", 0)),
             follow_up_requests=list(state.get("follow_up_requests", [])),
             source_url_errors=list(state.get("source_url_errors", [])),
+        )
+        # Sanitize every persisted and returned report field, not only URL metadata.
+        report = ResearchReport.model_validate(
+            redact_sensitive_value(report.model_dump(mode="json"))
         )
         if dependencies.store:
             report.run_id = dependencies.store.save(report)
