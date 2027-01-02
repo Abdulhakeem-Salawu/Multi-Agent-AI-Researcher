@@ -11,6 +11,10 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+# HTTPX INFO logs include full request URLs. Modal continuation URLs carry
+# short-lived signed attempt tokens in the query string, so never log them.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("course-qwen-gateway")
 
 app = FastAPI(
