@@ -14,7 +14,8 @@ import modal
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 
-# Dedicated lab deployment: independent from the production Multi-Agent Researcher Modal app.\nAPP_NAME = "langchain-academy-evals-qwen"
+# Dedicated lab deployment: independent from the production Multi-Agent Researcher Modal app.
+APP_NAME = "langchain-academy-evals-qwen"
 MODEL_ID = os.getenv("COURSE_QWEN_MODEL_ID", "axteam/Qwen3.5-4B-AWQ-4bit")
 MODEL_REVISION = os.getenv("COURSE_QWEN_MODEL_REVISION", "main")
 MODEL_ALIAS = "gpt-5.5"
