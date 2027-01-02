@@ -59,6 +59,7 @@ class ResearchSettings:
 class ResearchDependencies:
     search_provider: SearchProvider
     llm: ChatModel | None = None
+    url_fetcher: object | None = None
     llm_model: str = "unknown"
     max_queries: int = 4
     max_results_per_query: int = 8
