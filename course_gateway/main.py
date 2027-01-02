@@ -4,6 +4,7 @@ import hmac
 import logging
 import os
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -109,13 +110,58 @@ async def chat_completions(
     payload["model"] = MODEL_ALIAS
 
     timeout = httpx.Timeout(REQUEST_TIMEOUT, connect=CONNECT_TIMEOUT)
+    upstream_url = _upstream_url("/v1/chat/completions")
+    upstream_headers = _upstream_headers()
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             response = await client.post(
-                _upstream_url("/v1/chat/completions"),
-                headers=_upstream_headers(),
+                upstream_url,
+                headers=upstream_headers,
                 json=payload,
             )
+
+            # Modal returns 303 See Other after 150 seconds for long-running
+            # Web Function requests. The Location URL resumes/retrieves that
+            # request. Follow it explicitly because HTTPX does not follow
+            # redirects by default, and only forward Modal proxy credentials
+            # when the redirect remains on the configured Modal host.
+            redirect_count = 0
+            origin = urlsplit(upstream_url)
+            while response.status_code == 303:
+                if redirect_count >= 20:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="The inference service exceeded Modal's continuation redirect limit.",
+                    )
+                location = response.headers.get("location")
+                if not location:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="The inference service returned a continuation redirect without a Location header.",
+                    )
+
+                next_url = urljoin(str(response.url), location)
+                target = urlsplit(next_url)
+                if (
+                    target.scheme != "https"
+                    or target.hostname != origin.hostname
+                    or target.port not in (None, 443)
+                    or target.username is not None
+                    or target.password is not None
+                ):
+                    logger.error(
+                        "Refusing a Modal continuation redirect outside the configured host."
+                    )
+                    raise HTTPException(
+                        status_code=502,
+                        detail="The inference service returned an untrusted continuation URL.",
+                    )
+
+                response = await client.get(next_url, headers=upstream_headers)
+                redirect_count += 1
+
+            if redirect_count:
+                logger.info("Completed Modal inference after %d continuation redirect(s).", redirect_count)
     except httpx.TimeoutException as exc:
         logger.warning("Modal inference request timed out.")
         raise HTTPException(
