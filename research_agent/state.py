@@ -14,6 +14,11 @@ def merge_verification_results(
 
 class ResearchState(TypedDict, total=False):
     question: str
+    research_question: str
+    source_urls: list[str]
+    source_url_metadata: list[str]
+    source_url_errors: list[str]
+    follow_up_requests: list[str]
     constraints: list[dict[str, Any]]
     constraint_errors: list[str]
     constraint_audit: dict[str, Any]
