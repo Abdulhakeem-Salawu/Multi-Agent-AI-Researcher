@@ -1,0 +1,127 @@
+name: Test LangChain Academy Qwen endpoint
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/langchain-evals-lab
+    paths:
+      - ".github/workflows/test-langchain-evals-endpoint.yml"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: langchain-evals-endpoint-test
+  cancel-in-progress: false
+
+jobs:
+  test-endpoint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GCP_PROJECT_ID: pioneering-axe-233302
+      GCP_REGION: us-central1
+      CLOUD_RUN_GATEWAY_URL: https://langchain-academy-qwen-gateway-sqzqrybfbq-uc.a.run.app
+    steps:
+      - name: Authenticate to Google Cloud with Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/676702284459/locations/global/workloadIdentityPools/github-actions/providers/course-github-provider
+          service_account: research-api-deployer@pioneering-axe-233302.iam.gserviceaccount.com
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: pioneering-axe-233302
+
+      - name: Test model listing, chat completion, and tool calling through Cloud Run
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          API_KEY="$(gcloud secrets versions access latest --secret=course-gateway-api-key --project="$GCP_PROJECT_ID")"
+          if [ -z "$API_KEY" ]; then
+            echo "The course gateway API key secret is empty." >&2
+            exit 1
+          fi
+          echo "::add-mask::$API_KEY"
+          COURSE_GATEWAY_API_KEY="$API_KEY" CLOUD_RUN_GATEWAY_URL="$CLOUD_RUN_GATEWAY_URL" python - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          base = os.environ["CLOUD_RUN_GATEWAY_URL"].rstrip("/")
+          key = os.environ["COURSE_GATEWAY_API_KEY"]
+
+          def request(method, path, payload=None):
+              data = None if payload is None else json.dumps(payload).encode()
+              req = urllib.request.Request(
+                  base + path,
+                  data=data,
+                  method=method,
+                  headers={
+                      "Authorization": f"Bearer {key}",
+                      "Content-Type": "application/json",
+                      "Accept": "application/json",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=900) as response:
+                      body = response.read()
+                      return response.status, json.loads(body) if body else {}
+              except urllib.error.HTTPError as exc:
+                  # Do not emit response headers or secrets; only a bounded error body.
+                  detail = exc.read(1200).decode("utf-8", errors="replace")
+                  raise RuntimeError(f"{method} {path} returned HTTP {exc.code}: {detail}") from None
+
+          status, models = request("GET", "/v1/models")
+          ids = [item.get("id") for item in models.get("data", [])]
+          assert status == 200 and "gpt-5.5" in ids, f"Unexpected models response: {ids}"
+          print("PASS: GET /v1/models exposes gpt-5.5")
+
+          status, completion = request("POST", "/v1/chat/completions", {
+              "model": "gpt-5.5",
+              "messages": [{"role": "user", "content": "Reply with exactly COURSE_QWEN_GATEWAY_READY."}],
+              "temperature": 0,
+              "max_tokens": 32,
+          })
+          message = completion["choices"][0]["message"]
+          answer = message.get("content") or ""
+          assert status == 200 and "COURSE_QWEN_GATEWAY_READY" in answer, (
+              f"Unexpected completion response: {json.dumps(completion)[:1000]}"
+          )
+          usage = completion.get("usage", {})
+          print("PASS: POST /v1/chat/completions generated the expected answer")
+          print(f"Model alias: {completion.get('model')}")
+          print(f"Prompt tokens: {usage.get('prompt_tokens', 'not reported')}")
+          print(f"Completion tokens: {usage.get('completion_tokens', 'not reported')}")
+
+          status, tool_response = request("POST", "/v1/chat/completions", {
+              "model": "gpt-5.5",
+              "messages": [{"role": "user", "content": "Call lookup_weather for Lagos. Do not answer without calling it."}],
+              "tools": [{
+                  "type": "function",
+                  "function": {
+                      "name": "lookup_weather",
+                      "description": "Look up weather for a city.",
+                      "parameters": {
+                          "type": "object",
+                          "properties": {"city": {"type": "string"}},
+                          "required": ["city"],
+                      },
+                  },
+              }],
+              "tool_choice": "required",
+              "temperature": 0,
+              "max_tokens": 128,
+          })
+          calls = tool_response["choices"][0]["message"].get("tool_calls") or []
+          assert status == 200 and calls and calls[0]["function"]["name"] == "lookup_weather", (
+              "The endpoint did not return the required parsed OpenAI tool call."
+          )
+          print("PASS: OpenAI-compatible function/tool calling works through Cloud Run")
+          print("ENDPOINT TEST: ALL CHECKS PASSED")
+          PY
