@@ -16,6 +16,7 @@ class SearchHit(BaseModel):
     score: float = Field(default=0.0, ge=0.0, le=1.0)
     published_date: str | None = None
     docid: str | None = None
+    source_type: Literal["search", "user_url"] = "search"
 
 
 class RetrievedHit(SearchHit):
@@ -39,6 +40,7 @@ class ResearchBrief(BaseModel):
     timeframe: str | None = Field(default=None, max_length=120)
     required_dimensions: list[str] = Field(default_factory=list, max_length=12)
     constraints: list[str] = Field(default_factory=list, max_length=12)
+    methodological_guidance: list[str] = Field(default_factory=list, max_length=12)
     exclusions: list[str] = Field(default_factory=list, max_length=12)
     facets: list[ResearchFacet] = Field(default_factory=list, max_length=8)
 
@@ -104,6 +106,7 @@ class EvidenceSource(BaseModel):
     retrieved_excerpt: str = ""
     facet_ids: list[str] = Field(default_factory=list)
     retrieval_components: dict[str, float] = Field(default_factory=dict)
+    source_type: Literal["search", "user_url"] = "search"
 
 
 class ClaimAssessment(BaseModel):
@@ -176,5 +179,7 @@ class ResearchReport(BaseModel):
     constraint_audit: ResearchConstraintAudit = Field(default_factory=ResearchConstraintAudit)
     facet_coverage: list[ResearchFacetCoverage] = Field(default_factory=list)
     research_rounds: int = Field(default=0, ge=0)
+    follow_up_requests: list[str] = Field(default_factory=list)
+    source_url_errors: list[str] = Field(default_factory=list)
     run_id: int | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

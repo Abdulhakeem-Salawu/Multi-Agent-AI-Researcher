@@ -232,3 +232,18 @@ def test_score_current_trace_metrics_is_noop_without_langfuse(monkeypatch):
 
     assert submitted == 0
 
+
+
+def test_sensitive_credentials_are_redacted_recursively_from_trace_values():
+    from research_observability.tracing import redact_sensitive_value
+
+    payload = {
+        "prompt": "Read https://example.org/guide?lookup_token=private&lang=en",
+        "nested": ["Bearer abc.def.ghi"],
+    }
+
+    redacted = redact_sensitive_value(payload)
+
+    assert "private" not in str(redacted)
+    assert "abc.def.ghi" not in str(redacted)
+    assert "lang=en" in redacted["prompt"]

@@ -7,7 +7,7 @@ from research_core.schemas import SearchHit
 
 from .metrics import record_llm, record_search
 from .prompts import current_prompt_metadata
-from .tracing import observation, trace_content_enabled
+from .tracing import observation, redact_sensitive_value, trace_content_enabled
 
 
 class ChatModel(Protocol):
@@ -27,7 +27,7 @@ class InstrumentedChatModel:
         started = perf_counter()
         outcome = "error"
         input_payload = (
-            {"system_prompt": system_prompt, "user_prompt": user_prompt}
+            redact_sensitive_value({"system_prompt": system_prompt, "user_prompt": user_prompt})
             if trace_content_enabled()
             else None
         )
@@ -43,14 +43,14 @@ class InstrumentedChatModel:
                 result = self.delegate.complete(system_prompt, user_prompt, temperature)
                 outcome = "success"
                 if trace_content_enabled() and hasattr(span, "update"):
-                    span.update(output=result)
+                    span.update(output=redact_sensitive_value(result))
                 return result
             except Exception as exc:
                 if hasattr(span, "update"):
                     span.update(
                         level="ERROR",
                         status_message=(
-                            f"{type(exc).__name__}: {exc}"
+                            redact_sensitive_value(f"{type(exc).__name__}: {exc}")
                             if trace_content_enabled()
                             else type(exc).__name__
                         ),
@@ -83,7 +83,7 @@ class InstrumentedSearchProvider:
     def search(self, query: str, max_results: int = 8) -> list[SearchHit]:
         started = perf_counter()
         outcome = "error"
-        input_payload = {"query": query, "max_results": max_results} if trace_content_enabled() else None
+        input_payload = redact_sensitive_value({"query": query, "max_results": max_results}) if trace_content_enabled() else None
         with observation(
             "search.web",
             metadata={"search.provider": self.provider_name, "search.max_results": max_results},
@@ -96,7 +96,7 @@ class InstrumentedSearchProvider:
                     span.update(
                         output={
                             "result_count": len(results),
-                            "results": [_search_result_for_trace(item) for item in results],
+                            "results": redact_sensitive_value([_search_result_for_trace(item) for item in results]),
                         }
                     )
                 return results
@@ -105,7 +105,7 @@ class InstrumentedSearchProvider:
                     span.update(
                         level="ERROR",
                         status_message=(
-                            f"{type(exc).__name__}: {exc}"
+                            redact_sensitive_value(f"{type(exc).__name__}: {exc}")
                             if trace_content_enabled()
                             else type(exc).__name__
                         ),
