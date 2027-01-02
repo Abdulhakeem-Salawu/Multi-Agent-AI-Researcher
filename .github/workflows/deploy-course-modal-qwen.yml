@@ -151,14 +151,5 @@ jobs:
           fi
           gcloud secrets versions add course-modal-api-url --data-file="$RUNNER_TEMP/course-modal-api-url" --project="$PROJECT_ID"
 
-      - name: Ensure the Cloud Run runtime can read the Modal secrets
-        run: |
-          for secret_name in course-modal-proxy-id course-modal-proxy-secret course-modal-api-url; do
-            gcloud secrets add-iam-policy-binding "$secret_name" \
-              --member="serviceAccount:$RUNTIME_SERVICE_ACCOUNT" \
-              --role=roles/secretmanager.secretAccessor \
-              --project="$PROJECT_ID"
-          done
-
       - name: Show workspace compute and credit summary
         run: modal billing summary --for "this month"
